@@ -1,0 +1,106 @@
+import "@/src/polyfill-platform";
+import { useEffect } from "react";
+import { ActivityIndicator, LogBox, View } from "react-native";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Stack, useRouter, useSegments } from "expo-router";
+import { useFonts } from "expo-font";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { KeyboardProvider } from "react-native-keyboard-controller";
+
+import { ErrorBoundary } from "@/src/components/error-boundary";
+import { queryClient } from "@/src/query-client";
+import { I18nProvider, useI18n } from "@/src/i18n";
+import { AuthProvider, useAuth } from "@/src/contexts/auth";
+import { ToastProvider } from "@/src/components/ui/toast";
+import { ConfirmProvider } from "@/src/components/ui/confirm";
+import { useProfile } from "@/src/hooks/useProfile";
+import { useTheme } from "@/src/theme";
+
+LogBox.ignoreAllLogs(true);
+
+function Splash() {
+  const { colors } = useTheme();
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }}>
+      <ActivityIndicator size="large" color={colors.brandPrimary} />
+    </View>
+  );
+}
+
+function RootNavigator() {
+  const { user, loading } = useAuth();
+  const { ready: i18nReady } = useI18n();
+  const { setLang } = useI18n();
+  const { data: profile, isLoading: profileLoading } = useProfile(!!user);
+  const segments = useSegments();
+  const router = useRouter();
+
+  // Apply the user's saved language from their business profile on login.
+  useEffect(() => {
+    const lang = profile?.business?.language;
+    if (lang === "en" || lang === "hi") setLang(lang);
+  }, [profile?.business?.language, setLang]);
+
+  useEffect(() => {
+    if (loading || !i18nReady) return;
+    const group = segments[0] as string | undefined;
+
+    if (!user) {
+      if (group !== "login" && group !== "legal") router.replace("/login");
+      return;
+    }
+    if (profileLoading || !profile) return;
+
+    if (profile.is_owner) {
+      if (group !== "admin" && group !== "settings" && group !== "legal") router.replace("/admin");
+      return;
+    }
+    if (profile.needs_onboarding) {
+      if (group !== "onboarding") router.replace("/onboarding");
+      return;
+    }
+    // Onboarded customer: keep out of auth/onboarding screens.
+    if (group === "login" || group === "onboarding" || group === undefined) {
+      router.replace("/(tabs)");
+    }
+  }, [user, loading, i18nReady, profile, profileLoading, segments, router]);
+
+  if (loading || !i18nReady || (user && profileLoading)) return <Splash />;
+
+  return (
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="sale-form" options={{ presentation: "modal" }} />
+      <Stack.Screen name="expense-form" options={{ presentation: "modal" }} />
+      <Stack.Screen name="product-form" options={{ presentation: "modal" }} />
+    </Stack>
+  );
+}
+
+export default function RootLayout() {
+  const [fontsLoaded] = useFonts({
+    NotoSans: require("../assets/fonts/NotoSans.ttf"),
+    NotoSansDevanagari: require("../assets/fonts/NotoSansDevanagari.ttf"),
+    Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf"),
+  });
+
+  return (
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <SafeAreaProvider>
+            <KeyboardProvider>
+              <I18nProvider>
+                <AuthProvider>
+                  <ToastProvider>
+                    <ConfirmProvider>{fontsLoaded ? <RootNavigator /> : <Splash />}</ConfirmProvider>
+                  </ToastProvider>
+                </AuthProvider>
+              </I18nProvider>
+            </KeyboardProvider>
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      </QueryClientProvider>
+    </ErrorBoundary>
+  );
+}

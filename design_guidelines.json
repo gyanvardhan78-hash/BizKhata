@@ -1,0 +1,171 @@
+{
+  "app_name": "BizKhata",
+  "personality": "1 iOS-Native Clean",
+  "personality_one_liner": "A calm, highly legible, modern utility that makes bookkeeping frictionless for non-technical small business owners.",
+  "color": {
+    "surface": "#F4F6F8",
+    "onSurface": "#0F172A",
+    "surfaceSecondary": "#FFFFFF",
+    "onSurfaceSecondary": "#0F172A",
+    "surfaceTertiary": "#E2E8F0",
+    "onSurfaceTertiary": "#0F172A",
+    "surfaceInverse": "#0F172A",
+    "onSurfaceInverse": "#F8FAFC",
+    "brand": "#2563EB",
+    "onBrand": "#FFFFFF",
+    "brandPrimary": "#2563EB",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#DBEAFE",
+    "onBrandSecondary": "#1E3A8A",
+    "brandTertiary": "#EFF6FF",
+    "onBrandTertiary": "#1D4ED8",
+    "success": "#16A34A",
+    "onSuccess": "#FFFFFF",
+    "warning": "#D97706",
+    "onWarning": "#FFFFFF",
+    "error": "#DC2626",
+    "onError": "#FFFFFF",
+    "info": "#0284C7",
+    "onInfo": "#FFFFFF",
+    "border": "#E2E8F0",
+    "borderStrong": "#94A3B8",
+    "divider": "#F1F5F9",
+    "muted": "#64748B"
+  },
+  "typography": {
+    "displayFontFamily": "Noto Sans",
+    "textFontFamily": "Noto Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous spacing. Buttons, list rows, and form inputs MUST have a minimum 56pt height for easy tapping by non-technical shopkeepers.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "Ionicons",
+  "glassmorphism": {
+    "enabled": "true",
+    "do's": [
+      "Use on bottom tab bar, sticky headers over scrolling content, and bottom-sheet drag handles."
+    ],
+    "dont's": [
+      "Do not use on regular cards, list items, or forms to keep the UI visually simple."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Onboarding",
+      "purpose": "Collect business details and language preference (Hindi/English) instantly, while showing value.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "N/A",
+        "error": "Toast message"
+      },
+      "layout": "Full bleed image at the top with a gradient scrim. Large typography for titles. Prominent language toggle (English/Hindi). Big bottom-pinned sticky button to advance."
+    },
+    {
+      "name": "Home",
+      "purpose": "Dashboard providing a bird's-eye view of today's performance and quick actions.",
+      "states": {
+        "loading": "Skeleton cards",
+        "empty": "Illustration of a shopkeeper ready to start business",
+        "error": "Retry button"
+      },
+      "layout": "Top header: Business name, language toggle, and Trial days remaining strip. Followed by a horizontal scroll of 3 summary cards (Today's Sales, Expenses, Profit). Below: 2 large sticky-like action buttons (Add Sale / Add Expense) stacked or side-by-side. Next: Low-stock alert strip. Bottom: Recent 5 transactions list."
+    },
+    {
+      "name": "Add Sale / Expense (Forms)",
+      "purpose": "Fastest way to log a transaction with minimal typing.",
+      "states": {
+        "loading": "Overlay spinner",
+        "empty": "N/A",
+        "error": "Form validation errors inline"
+      },
+      "layout": "Single column form. Giant numeric input field. Large tappable chips for Payment Mode (Cash, UPI, Card). Sticky submit button at bottom. Keep inputs minimal."
+    },
+    {
+      "name": "Stock/Inventory",
+      "purpose": "Manage products, check stock levels and low-stock alerts.",
+      "states": {
+        "loading": "List skeletons",
+        "empty": "Empty box illustration. Text: 'Add your first product'",
+        "error": "Retry connection"
+      },
+      "layout": "Header with search bar and filter chips. List view of items: compact rows with Item name, Current Stock (badge: green/orange/red), Price. Sticky 'Add Product' FAB at the bottom."
+    },
+    {
+      "name": "Reports (Profit)",
+      "purpose": "Visualize business growth over time.",
+      "states": {
+        "loading": "Chart skeletons",
+        "empty": "Illustration of a chart with no data yet",
+        "error": "Failed to load data"
+      },
+      "layout": "Top date filter pill. Big Net Profit total (Green/Red). Below: Sales vs Expenses chart. Below that: Expense category breakdown (pie chart or horizontal bars)."
+    },
+    {
+      "name": "Admin (Owner)",
+      "purpose": "High-level analytics of the SaaS app itself (only for owner).",
+      "states": {
+        "loading": "Skeleton stats",
+        "empty": "No users found",
+        "error": "Retry"
+      },
+      "layout": "Metrics dashboard: Total users, signups, trial users. User list with quick action to change plan/extend trial."
+    }
+  ],
+  "images": {
+    "onboarding_shopkeeper": {
+      "url": "https://images.unsplash.com/photo-1658314756218-72907d818aa7?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwxfHxzbWFsbCUyMGJ1c2luZXNzJTIwc2hvcGtlZXBlcnxlbnwwfHx8fDE3OTA5OTY3NzV8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Indian shopkeeper in store"
+    },
+    "onboarding_ledger": {
+      "url": "https://images.unsplash.com/photo-1595014361739-7370d0fc74ee?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMjd8MHwxfHNlYXJjaHwxfHxlbXB0eSUyMGJveCUyMHBhY2thZ2luZ3xlbnwwfHx8fDE3OTA5OTY3NzV8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Accounting ledger book"
+    },
+    "empty_inventory": {
+      "url": "https://images.unsplash.com/photo-1700165644892-3dd6b67b25bc?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwxfHxlbXB0eSUyMGJveCUyMHBhY2thZ2luZ3xlbnwwfHx8fDE3OTA5OTY3NzV8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Empty cardboard boxes"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly use Royal Blue (#2563EB) as the primary brand color as explicitly requested by the user.",
+    "Implement the Noto Sans and Noto Sans Devanagari fonts to support the Hindi language toggle cleanly. Ensure the language toggle switches the entire app instantly.",
+    "The target user is a shopkeeper with NO technical skills. Tap targets MUST be large (minimum 56pt height for buttons, inputs, and list rows). Use obvious simple icons.",
+    "Numeric formatting must use the Indian numbering system (e.g., ₹1,25,000) and dates must be DD/MM/YYYY.",
+    "For the Add Sale / Add Expense screens, prioritize a large numeric keypad layout and simple chips for payment methods. Limit typing as much as possible.",
+    "Do NOT use heavy shadows, dark mode, or complex gestures. Stick to the iOS-Native Clean personality: generous padding, soft shadow tier 1, white cards on an off-white (#F4F6F8) background.",
+    "Ensure 'Trial days left' is a permanent visible strip on the Home screen until they subscribe."
+  ]
+}
