@@ -3,6 +3,8 @@ name: Build BizKhata APK
 on:
   workflow_dispatch:
   push:
+    paths:
+      - ".github/workflows/build-apk.yml"
 
 permissions:
   contents: write
@@ -17,15 +19,15 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # --------------------------------------------------
-      # 1. Checkout
-      # --------------------------------------------------
+      # ---------------------------------------------------------
+      # 1. Checkout repository
+      # ---------------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # --------------------------------------------------
-      # 2. Find frontend folder
-      # --------------------------------------------------
+      # ---------------------------------------------------------
+      # 2. Find frontend directory
+      # ---------------------------------------------------------
       - name: Find app folder
         shell: bash
         run: |
@@ -33,7 +35,7 @@ jobs:
 
           if [ -f "frontend/package.json" ]; then
             echo "APP_DIR=frontend" >> "$GITHUB_ENV"
-            echo "Frontend app found in: frontend"
+            echo "Frontend app found in ./frontend"
           elif [ -f "package.json" ]; then
             echo "APP_DIR=." >> "$GITHUB_ENV"
             echo "Frontend app found in repository root"
@@ -42,9 +44,9 @@ jobs:
             exit 1
           fi
 
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       # 3. Node.js
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -54,269 +56,254 @@ jobs:
             frontend/yarn.lock
             yarn.lock
 
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       # 4. Java
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       # 5. Gradle
-      # --------------------------------------------------
+      # ---------------------------------------------------------
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # --------------------------------------------------
-      # 6. Environment check
-      # --------------------------------------------------
+      # ---------------------------------------------------------
+      # 6. Check environment
+      # ---------------------------------------------------------
       - name: Check build environment
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
-          echo "=============================="
-          echo "NODE"
-          echo "=============================="
+          echo "=============================================="
+          echo "BUILD ENVIRONMENT"
+          echo "=============================================="
+
           node --version
-          which node
-
-          echo "=============================="
-          echo "NPM"
-          echo "=============================="
           npm --version
-
-          echo "=============================="
-          echo "YARN"
-          echo "=============================="
           yarn --version
 
-          echo "=============================="
-          echo "PACKAGE.JSON"
-          echo "=============================="
-          node -e "const p=require('./package.json'); console.log('name:',p.name); console.log('expo:',p.dependencies?.expo || p.devDependencies?.expo); console.log('react-native:',p.dependencies?.['react-native'] || p.devDependencies?.['react-native']);"
+          echo ""
+          echo "Working directory:"
+          pwd
 
-      # --------------------------------------------------
-      # 7. Install JS packages
-      # --------------------------------------------------
+          echo ""
+          echo "package.json:"
+          test -f package.json
+
+          echo ""
+          echo "=============================================="
+
+      # ---------------------------------------------------------
+      # 7. Install JavaScript dependencies
+      # ---------------------------------------------------------
       - name: Install JS packages
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
-          # Remove Emergent-only install guard if present.
-          npm pkg delete scripts.preinstall || true
+          echo "=============================================="
+          echo "INSTALLING JAVASCRIPT DEPENDENCIES"
+          echo "=============================================="
 
-          echo "Installing JavaScript dependencies..."
-          yarn install
+          # Remove the Cloud/Emergent preinstall guard only inside CI.
+          # This does NOT modify the committed repository.
+          npm pkg delete scripts.preinstall
 
-      # --------------------------------------------------
-      # 8. Verify Expo / React Native packages
-      # --------------------------------------------------
-      - name: Verify Expo packages
+          echo ""
+          echo "Installing dependencies with Yarn..."
+
+          yarn install --frozen-lockfile --non-interactive
+
+          echo ""
+          echo "Base dependencies installed."
+
+      # ---------------------------------------------------------
+      # 8. Guarantee Expo SDK 57 autolinking dependency
+      # ---------------------------------------------------------
+      - name: Ensure Expo autolinking dependency
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
-          echo "=============================="
-          echo "EXPO"
-          echo "=============================="
+          echo "=============================================="
+          echo "CHECKING EXPO AUTOLINKING"
+          echo "=============================================="
 
-          npx expo --version
+          EXPO_VERSION="$(node -p "require('./node_modules/expo/package.json').version")"
 
-          echo "=============================="
-          echo "EXPO PACKAGE"
-          echo "=============================="
+          echo "Installed Expo version: $EXPO_VERSION"
 
-          node --print "require.resolve('expo/package.json')"
+          case "$EXPO_VERSION" in
+            57.*)
+              AUTO_VERSION="57.0.13"
+              ;;
+            *)
+              echo "ERROR: This workflow is configured for Expo SDK 57."
+              echo "Detected Expo version: $EXPO_VERSION"
+              exit 1
+              ;;
+          esac
 
-          echo "=============================="
-          echo "EXPO AUTOLINKING PACKAGE"
-          echo "=============================="
+          echo "Required expo-modules-autolinking version: $AUTO_VERSION"
 
-          node --print "require.resolve('expo-modules-autolinking/package.json')"
+          if node -e "require.resolve('expo-modules-autolinking/package.json')" >/dev/null 2>&1; then
+            INSTALLED_AUTO_VERSION="$(node -p "require('expo-modules-autolinking/package.json').version")"
+            echo "Existing autolinking version: $INSTALLED_AUTO_VERSION"
 
-          echo "=============================="
-          echo "REACT NATIVE PACKAGE"
-          echo "=============================="
+            if [ "$INSTALLED_AUTO_VERSION" != "$AUTO_VERSION" ]; then
+              echo "Correcting autolinking version..."
+              yarn add --dev "expo-modules-autolinking@$AUTO_VERSION" --ignore-scripts --non-interactive
+            fi
+          else
+            echo "expo-modules-autolinking is missing."
+            echo "Installing compatible SDK 57 version..."
 
-          node --print "require.resolve('react-native/package.json')"
+            yarn add --dev "expo-modules-autolinking@$AUTO_VERSION" --ignore-scripts --non-interactive
+          fi
 
-      # --------------------------------------------------
-      # 9. Test Expo autolinking BEFORE Gradle
-      # --------------------------------------------------
-      - name: Test Expo Android autolinking
+          echo ""
+          echo "Verifying installation..."
+
+          node -e "console.log(require('expo-modules-autolinking/package.json').version)"
+
+          echo ""
+          echo "expo-modules-autolinking is available."
+
+      # ---------------------------------------------------------
+      # 9. Verify Expo installation before prebuild
+      # ---------------------------------------------------------
+      - name: Verify Expo dependencies
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
-          set -o pipefail
+          set -e
 
           echo "=============================================="
-          echo "TESTING EXPO ANDROID AUTOLINKING"
+          echo "EXPO DEPENDENCY CHECK"
           echo "=============================================="
 
-          npx expo-modules-autolinking \
-            react-native-config \
-            --platform android \
-            --json \
-            2>&1 | tee /tmp/expo-autolinking.log
+          node -e "console.log('expo:', require('expo/package.json').version)"
+          node -e "console.log('expo-modules-core:', require('expo-modules-core/package.json').version)"
+          node -e "console.log('expo-modules-autolinking:', require('expo-modules-autolinking/package.json').version)"
 
-      # --------------------------------------------------
-      # 10. Expo doctor
-      # --------------------------------------------------
-      - name: Check Expo project
-        working-directory: ${{ env.APP_DIR }}
-        shell: bash
-        run: |
-          npx expo-doctor || true
+          echo ""
+          echo "Running Expo autolinking check..."
 
-      # --------------------------------------------------
-      # 11. Generate Android project
-      # --------------------------------------------------
+          npx expo-modules-autolinking search >/dev/null
+
+          echo "Expo autolinking check passed."
+
+      # ---------------------------------------------------------
+      # 10. Generate Android project
+      # ---------------------------------------------------------
       - name: Generate Android project
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
+          echo "=============================================="
+          echo "GENERATING ANDROID PROJECT"
+          echo "=============================================="
+
           npx expo prebuild \
             --platform android \
             --no-install
 
-          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
+          echo ""
+          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            >> android/gradle.properties
 
-      # --------------------------------------------------
-      # 12. Verify generated Android project
-      # --------------------------------------------------
-      - name: Verify Android project
+          echo ""
+          echo "Android project generated successfully."
+
+      # ---------------------------------------------------------
+      # 11. Build APK
+      # ---------------------------------------------------------
+      - name: Build APK
         working-directory: ${{ env.APP_DIR }}/android
         shell: bash
         run: |
           set -e
 
-          echo "=============================="
-          echo "GRADLE VERSION"
-          echo "=============================="
-
-          ./gradlew --version
-
-          echo "=============================="
-          echo "NODE FROM GRADLE DIRECTORY"
-          echo "=============================="
-
-          node --version
-          which node
-
-      # --------------------------------------------------
-      # 13. Build APK
-      # --------------------------------------------------
-      - name: Build Release APK
-        working-directory: ${{ env.APP_DIR }}/android
-        shell: bash
-        run: |
-          set -o pipefail
+          echo "=============================================="
+          echo "BUILDING RELEASE APK"
+          echo "=============================================="
 
           ./gradlew assembleRelease \
             -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
             --no-daemon \
             --stacktrace \
-            --info \
-            2>&1 | tee /tmp/gradle-build.log
+            --warning-mode all
 
-      # --------------------------------------------------
-      # 14. Show diagnostics if build fails
-      # --------------------------------------------------
-      - name: Show diagnostics on failure
-        if: failure()
-        working-directory: ${{ env.APP_DIR }}
+      # ---------------------------------------------------------
+      # 12. Check APK exists
+      # ---------------------------------------------------------
+      - name: Verify APK
         shell: bash
         run: |
-          echo ""
-          echo "=============================================="
-          echo "EXPO AUTOLINKING LOG"
-          echo "=============================================="
+          set -e
 
-          cat /tmp/expo-autolinking.log 2>/dev/null || \
-            echo "No Expo autolinking log found."
+          APK_PATH="${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk"
 
-          echo ""
           echo "=============================================="
-          echo "GRADLE NODE ERRORS"
+          echo "APK VERIFICATION"
           echo "=============================================="
 
-          grep -n -i \
-            -E "node|error|exception|failed|autolink|autolinking" \
-            /tmp/gradle-build.log 2>/dev/null || \
-            echo "No matching Gradle diagnostic lines found."
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK was not generated."
+            echo ""
+            echo "Searching for generated APK files..."
+            find "${APP_DIR}/android/app/build/outputs" \
+              -type f \
+              -name "*.apk" \
+              -print || true
+            exit 1
+          fi
 
-          echo ""
-          echo "=============================================="
-          echo "PACKAGE.JSON"
-          echo "=============================================="
+          echo "APK found:"
+          ls -lh "$APK_PATH"
 
-          cat package.json
-
-          echo ""
-          echo "=============================================="
-          echo "EXPO AUTOLINKING PACKAGE VERSION"
-          echo "=============================================="
-
-          node -p "require('expo-modules-autolinking/package.json').version"
-
-          echo ""
-          echo "=============================================="
-          echo "EXPO VERSION"
-          echo "=============================================="
-
-          node -p "require('expo/package.json').version"
-
-          echo ""
-          echo "=============================================="
-          echo "REACT NATIVE VERSION"
-          echo "=============================================="
-
-          node -p "require('react-native/package.json').version"
-
-      # --------------------------------------------------
-      # 15. Rename APK
-      # --------------------------------------------------
+      # ---------------------------------------------------------
+      # 13. Rename APK
+      # ---------------------------------------------------------
       - name: Rename APK
         shell: bash
         run: |
           set -e
 
-          APK="${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk"
+          cp \
+            "${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk" \
+            BizKhata.apk
 
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
-
-          cp "$APK" BizKhata.apk
-
-          echo "APK generated successfully:"
+          echo "Created BizKhata.apk"
           ls -lh BizKhata.apk
 
-      # --------------------------------------------------
-      # 16. Upload artifact
-      # --------------------------------------------------
+      # ---------------------------------------------------------
+      # 14. Upload artifact
+      # ---------------------------------------------------------
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: BizKhata-apk
           path: BizKhata.apk
+          if-no-files-found: error
 
-      # --------------------------------------------------
-      # 17. GitHub Release
-      # --------------------------------------------------
-      - name: Publish APK Release
+      # ---------------------------------------------------------
+      # 15. Publish GitHub Release
+      # ---------------------------------------------------------
+      - name: Publish APK as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}
           name: BizKhata APK ${{ github.run_number }}
           files: BizKhata.apk
+          generate_release_notes: false
