@@ -2,9 +2,11 @@ name: Build BizKhata APK
 
 on:
   workflow_dispatch:
+
   push:
     paths:
       - ".github/workflows/build-apk.yml"
+      - "frontend/**"
 
 permissions:
   contents: write
@@ -20,15 +22,15 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       # 1. Checkout repository
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ---------------------------------------------------------
-      # 2. Detect frontend folder
-      # ---------------------------------------------------------
+      # --------------------------------------------------
+      # 2. Find app folder
+      # --------------------------------------------------
       - name: Find app folder
         shell: bash
         run: |
@@ -41,118 +43,111 @@ jobs:
             exit 1
           fi
 
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       # 3. Setup Node.js
-      # ---------------------------------------------------------
+      #
+      # IMPORTANT:
+      # No dependency cache is enabled because the project
+      # currently has no frontend/yarn.lock.
+      # --------------------------------------------------
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
-          cache-dependency-path: frontend/yarn.lock
 
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       # 4. Setup Java
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       # 5. Setup Gradle
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # ---------------------------------------------------------
-      # 6. Show environment
-      # ---------------------------------------------------------
+      # --------------------------------------------------
+      # 6. Check build environment
+      # --------------------------------------------------
       - name: Check build environment
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
-          echo "APP_DIR=$APP_DIR"
-          echo "Backend URL=$EXPO_PUBLIC_BACKEND_URL"
+          echo "App directory: $PWD"
+          echo
           echo "Node:"
           node --version
+          echo
           echo "NPM:"
           npm --version
+          echo
           echo "Yarn:"
           yarn --version
+          echo
+          echo "Java:"
+          java -version
+          echo
+          echo "Files:"
+          ls -la
 
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       # 7. Install JavaScript dependencies
-      # ---------------------------------------------------------
+      # --------------------------------------------------
       - name: Install JS packages
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
+          set -e
+
+          # Remove Emergent-only preinstall guard if present.
           npm pkg delete scripts.preinstall || true
 
+          # Enable Corepack if available.
+          corepack enable || true
+
           if [ -f "yarn.lock" ]; then
+            echo "yarn.lock found. Installing with frozen lockfile..."
             yarn install --frozen-lockfile
           else
+            echo "No yarn.lock found. Installing dependencies normally..."
             yarn install
           fi
 
-      # ---------------------------------------------------------
-      # 8. Check Expo installation
-      # ---------------------------------------------------------
-      - name: Check Expo
-        working-directory: ${{ env.APP_DIR }}
-        shell: bash
-        run: |
-          npx expo --version
-
-      # ---------------------------------------------------------
-      # 9. Diagnose Expo autolinking
-      # ---------------------------------------------------------
-      - name: Diagnose Expo autolinking
-        working-directory: ${{ env.APP_DIR }}
-        shell: bash
-        run: |
-          echo "Running Expo autolinking diagnostics..."
-          npx expo-modules-autolinking resolve --platform android
-
-      # ---------------------------------------------------------
-      # 10. Generate Android native project
-      # ---------------------------------------------------------
+      # --------------------------------------------------
+      # 8. Generate Android project
+      # --------------------------------------------------
       - name: Generate Android project
         working-directory: ${{ env.APP_DIR }}
         shell: bash
-        env:
-          EXPO_PUBLIC_BACKEND_URL: ${{ env.EXPO_PUBLIC_BACKEND_URL }}
         run: |
-          npx expo prebuild --platform android --no-install
+          set -e
+
+          npx expo prebuild \
+            --platform android \
+            --no-install
+
+          # Increase Gradle memory.
+          if [ -f "android/gradle.properties" ]; then
+            echo "" >> android/gradle.properties
+          fi
 
           echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
 
-          echo ""
           echo "Android project generated successfully."
 
-      # ---------------------------------------------------------
-      # 11. Verify Android project
-      # ---------------------------------------------------------
-      - name: Verify Android project
-        working-directory: ${{ env.APP_DIR }}
-        shell: bash
-        run: |
-          test -f android/gradlew
-          test -f android/settings.gradle
-          test -f android/build.gradle
-
-          echo "Android project verification passed."
-
-      # ---------------------------------------------------------
-      # 12. Build Release APK
-      # ---------------------------------------------------------
-      - name: Build Release APK
+      # --------------------------------------------------
+      # 9. Build Release APK
+      # --------------------------------------------------
+      - name: Build APK
         working-directory: ${{ env.APP_DIR }}/android
         shell: bash
         run: |
+          set -e
+
           chmod +x ./gradlew
 
           ./gradlew assembleRelease \
@@ -160,47 +155,44 @@ jobs:
             --no-daemon \
             --stacktrace
 
-      # ---------------------------------------------------------
-      # 13. Find generated APK
-      # ---------------------------------------------------------
-      - name: Locate APK
+      # --------------------------------------------------
+      # 10. Verify APK
+      # --------------------------------------------------
+      - name: Verify APK
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
-          echo "Searching for generated APK..."
+          set -e
 
-          find android/app/build/outputs/apk \
-            -type f \
-            -name "*.apk" \
-            -print
-
-      # ---------------------------------------------------------
-      # 14. Rename APK
-      # ---------------------------------------------------------
-      - name: Rename APK
-        shell: bash
-        run: |
-          APK_PATH="${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk"
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
 
           if [ ! -f "$APK_PATH" ]; then
             echo "ERROR: APK was not generated."
-            echo ""
-            echo "Available APK files:"
-            find "${APP_DIR}/android/app/build/outputs/apk" \
-              -type f \
-              -name "*.apk" \
-              -print || true
+            echo
+            echo "Searching for generated APK files:"
+            find android -type f -name "*.apk" -print || true
             exit 1
           fi
 
-          cp "$APK_PATH" BizKhata.apk
+          echo "APK successfully generated:"
+          ls -lh "$APK_PATH"
 
-          echo "APK created successfully:"
+      # --------------------------------------------------
+      # 11. Rename APK
+      # --------------------------------------------------
+      - name: Rename APK
+        shell: bash
+        run: |
+          set -e
+
+          cp "${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk" \
+             "BizKhata.apk"
+
           ls -lh BizKhata.apk
 
-      # ---------------------------------------------------------
-      # 15. Upload APK as GitHub Actions artifact
-      # ---------------------------------------------------------
+      # --------------------------------------------------
+      # 12. Upload APK as GitHub Artifact
+      # --------------------------------------------------
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -208,13 +200,15 @@ jobs:
           path: BizKhata.apk
           if-no-files-found: error
 
-      # ---------------------------------------------------------
-      # 16. Publish GitHub Release
-      # ---------------------------------------------------------
+      # --------------------------------------------------
+      # 13. Publish APK as GitHub Release
+      # --------------------------------------------------
       - name: Publish APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}
-          name: BizKhata APK #${{ github.run_number }}
+          name: BizKhata APK ${{ github.run_number }}
           files: BizKhata.apk
           generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
