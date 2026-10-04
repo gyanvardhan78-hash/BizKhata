@@ -13,6 +13,7 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/contexts/auth";
 import { useProfile, profileKey } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
+import { BUILD_LABEL } from "@/src/buildInfo";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
 
 export default function Settings() {
@@ -153,6 +154,7 @@ export default function Settings() {
           <Icon name="log-out-outline" size={22} color={colors.error} />
           <AppText style={styles.logoutText}>{t("common.logout")}</AppText>
         </Pressable>
+      <AppText style={{ textAlign: "center", fontSize: 12, color: colors.muted, marginTop: spacing.lg }}>{BUILD_LABEL}</AppText>
       </ScrollView>
     </View>
   );

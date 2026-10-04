@@ -26,7 +26,7 @@ export default function Expenses() {
   const { t } = useI18n();
   const router = useRouter();
   const qc = useQueryClient();
-  const confirm = useConfirm();
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const toast = useToast();
   const { data: profile } = useProfile();
   const canEdit = profile?.can_edit !== false;
@@ -51,16 +51,6 @@ export default function Expenses() {
     },
     onError: (e: any) => toast.show(`${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error"),
   });
-
-  const onDelete = async (id: string) => {
-    const ok = await confirm({
-      title: t("expenses.delete_confirm"),
-      confirmLabel: t("common.delete"),
-      cancelLabel: t("common.cancel"),
-      danger: true,
-    });
-    if (ok) del.mutate(id);
-  };
 
   const catLabel = (c: string) => {
     const key = `categories.${c}`;
@@ -105,6 +95,20 @@ export default function Expenses() {
         }
         renderItem={({ item }) => (
           <View style={styles.row} testID={`expense-row-${item.id}`}>
+            {pendingId === item.id ? (
+              <View style={styles.confirmBar}>
+                <AppText style={styles.confirmText}>{t("expenses.delete_confirm")}</AppText>
+                <View style={styles.confirmActions}>
+                  <Pressable style={styles.confirmCancel} onPress={() => setPendingId(null)} testID="confirm-cancel">
+                    <AppText style={styles.confirmCancelText}>{t("common.cancel")}</AppText>
+                  </Pressable>
+                  <Pressable style={styles.confirmDelete} onPress={() => { setPendingId(null); del.mutate(item.id); }} testID="confirm-ok">
+                    <AppText style={styles.confirmDeleteText}>{t("common.delete")}</AppText>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+            <>
             <Pressable style={styles.rowMain} onPress={() => canEdit && router.push(`/expense-form?id=${item.id}`)}>
             <View style={[styles.rowIcon, { backgroundColor: colors.warning }]}>
               <Icon name="arrow-up" size={16} color="#FFFFFF" />
@@ -120,10 +124,12 @@ export default function Expenses() {
             <AppText style={[styles.rowAmount, { color: colors.error }]}>{formatMoney(item.amount)}</AppText>
             </Pressable>
             {canEdit ? (
-              <Pressable onPress={() => onDelete(item.id)} testID={`expense-delete-${item.id}`} style={styles.delBtn}>
+              <Pressable onPress={() => setPendingId(item.id)} testID={`expense-delete-${item.id}`} style={styles.delBtn}>
                 <Icon name="trash-outline" size={20} color={colors.error} />
               </Pressable>
             ) : null}
+            </>
+            )}
           </View>
         )}
       />
@@ -167,6 +173,13 @@ const useStyles = makeStyles((colors) => ({
   rowTitle: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
   rowSub: { fontSize: 13, color: colors.muted, marginTop: 2 },
   rowAmount: { fontSize: 16, fontWeight: "800" },
+  confirmBar: { flex: 1, gap: spacing.md },
+  confirmText: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
+  confirmActions: { flexDirection: "row", gap: spacing.md },
+  confirmCancel: { flex: 1, paddingVertical: spacing.md, borderRadius: radius.md, alignItems: "center", borderWidth: 1, borderColor: colors.divider },
+  confirmCancelText: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
+  confirmDelete: { flex: 1, paddingVertical: spacing.md, borderRadius: radius.md, alignItems: "center", backgroundColor: colors.error },
+  confirmDeleteText: { fontSize: 15, fontWeight: "800", color: colors.onError },
   delBtn: { padding: spacing.md },
   rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md },
   fab: {

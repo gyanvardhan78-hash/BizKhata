@@ -30,7 +30,7 @@ export default function Stock() {
   const { t, lang } = useI18n();
   const router = useRouter();
   const qc = useQueryClient();
-  const confirm = useConfirm();
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const toast = useToast();
   const { data: profile } = useProfile();
   const canEdit = profile?.can_edit !== false;
@@ -53,16 +53,6 @@ export default function Stock() {
     },
     onError: (e: any) => toast.show(`${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error"),
   });
-
-  const onDelete = async (id: string) => {
-    const ok = await confirm({
-      title: t("stock.delete_confirm"),
-      confirmLabel: t("common.delete"),
-      cancelLabel: t("common.cancel"),
-      danger: true,
-    });
-    if (ok) del.mutate(id);
-  };
 
   const onAdd = () => {
     if (atLimit) {
@@ -92,7 +82,7 @@ export default function Stock() {
         </View>
         {data ? (
           <AppText style={styles.count}>
-            {data.count}/{data.limit}
+            {data.count}/{data.limit} · b4
           </AppText>
         ) : null}
       </View>
@@ -118,6 +108,20 @@ export default function Stock() {
           const st = stockState(item);
           return (
             <View style={styles.row} testID={`product-row-${item.id}`}>
+              {pendingId === item.id ? (
+                <View style={styles.confirmBar}>
+                  <AppText style={styles.confirmText}>{t("stock.delete_confirm")}</AppText>
+                  <View style={styles.confirmActions}>
+                    <Pressable style={styles.confirmCancel} onPress={() => setPendingId(null)} testID="confirm-cancel">
+                      <AppText style={styles.confirmCancelText}>{t("common.cancel")}</AppText>
+                    </Pressable>
+                    <Pressable style={styles.confirmDelete} onPress={() => { setPendingId(null); del.mutate(item.id); }} testID="confirm-ok">
+                      <AppText style={styles.confirmDeleteText}>{t("common.delete")}</AppText>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+              <>
               <Pressable style={styles.rowMain} onPress={() => canEdit && router.push(`/product-form?id=${item.id}`)}>
               <View style={{ flex: 1, gap: 2 }}>
                 <AppText style={styles.rowTitle} numberOfLines={1}>
@@ -139,10 +143,12 @@ export default function Stock() {
               </View>
               </Pressable>
               {canEdit ? (
-                <Pressable onPress={() => onDelete(item.id)} testID={`product-delete-${item.id}`} style={styles.delBtn}>
+                <Pressable onPress={() => setPendingId(item.id)} testID={`product-delete-${item.id}`} style={styles.delBtn}>
                   <Icon name="trash-outline" size={20} color={colors.error} />
                 </Pressable>
               ) : null}
+              </>
+              )}
             </View>
           );
         }}
@@ -190,6 +196,13 @@ const useStyles = makeStyles((colors) => ({
   expiry: { fontSize: 13, fontWeight: "600" },
   badge: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill },
   badgeText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
+  confirmBar: { flex: 1, gap: spacing.md },
+  confirmText: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
+  confirmActions: { flexDirection: "row", gap: spacing.md },
+  confirmCancel: { flex: 1, paddingVertical: spacing.md, borderRadius: radius.md, alignItems: "center", borderWidth: 1, borderColor: colors.divider },
+  confirmCancelText: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
+  confirmDelete: { flex: 1, paddingVertical: spacing.md, borderRadius: radius.md, alignItems: "center", backgroundColor: colors.error },
+  confirmDeleteText: { fontSize: 15, fontWeight: "800", color: colors.onError },
   delBtn: { padding: spacing.md },
   rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md },
   fab: {
