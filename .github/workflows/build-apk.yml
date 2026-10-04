@@ -1,6 +1,6 @@
 name: Build BizKhata APK
 
-# Runs automatically when this file is pushed, and any time you tap "Run workflow".
+# Runs when this file is pushed, and any time you tap "Run workflow".
 on:
   workflow_dispatch:
   push:
@@ -22,8 +22,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Find the app folder
+        shell: bash
         run: |
-          if [ -f frontend/package.json ]; then echo "APP_DIR=frontend" >> "$GITHUB_ENV"; else echo "APP_DIR=." >> "$GITHUB_ENV"; fi
+          if [ -f frontend/package.json ]; then
+            echo "APP_DIR=frontend" >> "$GITHUB_ENV"
+          else
+            echo "APP_DIR=." >> "$GITHUB_ENV"
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -38,6 +43,7 @@ jobs:
 
       - name: Install JS packages
         working-directory: ${{ env.APP_DIR }}
+        shell: bash
         run: |
           # Remove the Emergent-only install guard so it cannot block the install
           npm pkg delete scripts.preinstall
@@ -45,15 +51,47 @@ jobs:
 
       - name: Generate Android project
         working-directory: ${{ env.APP_DIR }}
+        shell: bash
         run: |
           npx expo prebuild --platform android --no-install
           echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
 
+      # Gradle runs several "node" commands while it sets up. If one fails, Gradle hides the
+      # reason. This wrapper records the exact command and its error message so we can read it.
+      - name: Install node error recorder
+        shell: bash
+        run: |
+          REAL_NODE="$(which node)"
+          mkdir -p "$HOME/nodeshim"
+          cat > "$HOME/nodeshim/node" <<SHIM
+          #!/usr/bin/env bash
+          out="\$(mktemp)"
+          "$REAL_NODE" "\$@" 2>"\$out"
+          code=\$?
+          cat "\$out" >&2
+          if [ \$code -ne 0 ]; then
+            { echo "NODE FAILED (exit \$code) in \$(pwd)"; echo "COMMAND: node \$*"; echo "ERROR OUTPUT:"; cat "\$out"; echo "-----"; } >> /tmp/node-failures.log
+          fi
+          exit \$code
+          SHIM
+          sed -i 's/^          //' "$HOME/nodeshim/node"
+          chmod +x "$HOME/nodeshim/node"
+          echo "$HOME/nodeshim" >> "$GITHUB_PATH"
+
       - name: Build APK
         working-directory: ${{ env.APP_DIR }}/android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon
+        shell: bash
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon --stacktrace
+
+      - name: SHOW THE REAL ERROR (only runs if the build failed)
+        if: failure()
+        shell: bash
+        run: |
+          echo "=========== NODE COMMANDS THAT FAILED ==========="
+          cat /tmp/node-failures.log 2>/dev/null || echo "(no failing node command was recorded)"
 
       - name: Rename APK
+        shell: bash
         run: cp "${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk" BizKhata.apk
 
       - uses: actions/upload-artifact@v4
@@ -67,3 +105,4 @@ jobs:
           tag_name: apk-${{ github.run_number }}
           name: BizKhata APK #${{ github.run_number }}
           files: BizKhata.apk
+
