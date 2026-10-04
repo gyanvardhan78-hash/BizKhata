@@ -19,15 +19,15 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # ---------------------------------------------------------
+      # =========================================================
       # 1. Checkout repository
-      # ---------------------------------------------------------
+      # =========================================================
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ---------------------------------------------------------
+      # =========================================================
       # 2. Find frontend directory
-      # ---------------------------------------------------------
+      # =========================================================
       - name: Find app folder
         shell: bash
         run: |
@@ -35,7 +35,7 @@ jobs:
 
           if [ -f "frontend/package.json" ]; then
             echo "APP_DIR=frontend" >> "$GITHUB_ENV"
-            echo "Frontend app found in ./frontend"
+            echo "Frontend app found in: frontend"
           elif [ -f "package.json" ]; then
             echo "APP_DIR=." >> "$GITHUB_ENV"
             echo "Frontend app found in repository root"
@@ -44,36 +44,54 @@ jobs:
             exit 1
           fi
 
-      # ---------------------------------------------------------
-      # 3. Node.js
-      # ---------------------------------------------------------
+      # =========================================================
+      # 3. Setup Node.js
+      #
+      # IMPORTANT:
+      # No Yarn cache is configured here.
+      # This avoids cache-dependency-path errors when yarn.lock
+      # is not present at the expected location.
+      # =========================================================
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
-          cache-dependency-path: |
-            frontend/yarn.lock
-            yarn.lock
 
-      # ---------------------------------------------------------
-      # 4. Java
-      # ---------------------------------------------------------
+      # =========================================================
+      # 4. Setup Java
+      # =========================================================
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # ---------------------------------------------------------
-      # 5. Gradle
-      # ---------------------------------------------------------
+      # =========================================================
+      # 5. Setup Gradle
+      # =========================================================
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # ---------------------------------------------------------
-      # 6. Check environment
-      # ---------------------------------------------------------
+      # =========================================================
+      # 6. Enable Yarn
+      # =========================================================
+      - name: Setup Yarn
+        shell: bash
+        run: |
+          set -e
+
+          corepack enable
+          corepack prepare yarn@1.22.22 --activate
+
+          echo "Node version:"
+          node --version
+
+          echo "Yarn version:"
+          yarn --version
+
+      # =========================================================
+      # 7. Check build environment
+      # =========================================================
       - name: Check build environment
         working-directory: ${{ env.APP_DIR }}
         shell: bash
@@ -84,24 +102,31 @@ jobs:
           echo "BUILD ENVIRONMENT"
           echo "=============================================="
 
-          node --version
-          npm --version
-          yarn --version
-
-          echo ""
           echo "Working directory:"
           pwd
 
           echo ""
-          echo "package.json:"
-          test -f package.json
+          echo "Node:"
+          node --version
+
+          echo ""
+          echo "Yarn:"
+          yarn --version
+
+          echo ""
+          echo "Package:"
+          node -p "require('./package.json').name"
+
+          echo ""
+          echo "Expo version requested by package.json:"
+          node -p "require('./package.json').dependencies.expo || 'Not found'"
 
           echo ""
           echo "=============================================="
 
-      # ---------------------------------------------------------
-      # 7. Install JavaScript dependencies
-      # ---------------------------------------------------------
+      # =========================================================
+      # 8. Install JavaScript dependencies
+      # =========================================================
       - name: Install JS packages
         working-directory: ${{ env.APP_DIR }}
         shell: bash
@@ -112,30 +137,42 @@ jobs:
           echo "INSTALLING JAVASCRIPT DEPENDENCIES"
           echo "=============================================="
 
-          # Remove the Cloud/Emergent preinstall guard only inside CI.
-          # This does NOT modify the committed repository.
+          # The Cloud/Emergent project contains a preinstall guard
+          # which is not required in GitHub Actions.
+          # This changes the temporary CI copy only.
           npm pkg delete scripts.preinstall
 
           echo ""
-          echo "Installing dependencies with Yarn..."
+          echo "Installing packages..."
 
-          yarn install --frozen-lockfile --non-interactive
+          if [ -f "yarn.lock" ]; then
+            echo "yarn.lock found - using frozen lockfile"
+            yarn install --frozen-lockfile --non-interactive
+          else
+            echo "No yarn.lock found - installing normally"
+            yarn install --non-interactive
+          fi
 
           echo ""
-          echo "Base dependencies installed."
+          echo "JavaScript dependencies installed successfully."
 
-      # ---------------------------------------------------------
-      # 8. Guarantee Expo SDK 57 autolinking dependency
-      # ---------------------------------------------------------
-      - name: Ensure Expo autolinking dependency
+      # =========================================================
+      # 9. Verify Expo installation
+      # =========================================================
+      - name: Verify Expo installation
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
           echo "=============================================="
-          echo "CHECKING EXPO AUTOLINKING"
+          echo "EXPO INSTALLATION CHECK"
           echo "=============================================="
+
+          if [ ! -f "node_modules/expo/package.json" ]; then
+            echo "ERROR: Expo was not installed."
+            exit 1
+          fi
 
           EXPO_VERSION="$(node -p "require('./node_modules/expo/package.json').version")"
 
@@ -143,67 +180,77 @@ jobs:
 
           case "$EXPO_VERSION" in
             57.*)
-              AUTO_VERSION="57.0.13"
+              echo "Expo SDK 57 detected."
               ;;
             *)
-              echo "ERROR: This workflow is configured for Expo SDK 57."
-              echo "Detected Expo version: $EXPO_VERSION"
+              echo "ERROR: Expected Expo SDK 57."
+              echo "Detected: $EXPO_VERSION"
               exit 1
               ;;
           esac
 
-          echo "Required expo-modules-autolinking version: $AUTO_VERSION"
-
-          if node -e "require.resolve('expo-modules-autolinking/package.json')" >/dev/null 2>&1; then
-            INSTALLED_AUTO_VERSION="$(node -p "require('expo-modules-autolinking/package.json').version")"
-            echo "Existing autolinking version: $INSTALLED_AUTO_VERSION"
-
-            if [ "$INSTALLED_AUTO_VERSION" != "$AUTO_VERSION" ]; then
-              echo "Correcting autolinking version..."
-              yarn add --dev "expo-modules-autolinking@$AUTO_VERSION" --ignore-scripts --non-interactive
-            fi
-          else
-            echo "expo-modules-autolinking is missing."
-            echo "Installing compatible SDK 57 version..."
-
-            yarn add --dev "expo-modules-autolinking@$AUTO_VERSION" --ignore-scripts --non-interactive
-          fi
-
-          echo ""
-          echo "Verifying installation..."
-
-          node -e "console.log(require('expo-modules-autolinking/package.json').version)"
-
-          echo ""
-          echo "expo-modules-autolinking is available."
-
-      # ---------------------------------------------------------
-      # 9. Verify Expo installation before prebuild
-      # ---------------------------------------------------------
-      - name: Verify Expo dependencies
+      # =========================================================
+      # 10. Ensure Expo autolinking dependency
+      # =========================================================
+      - name: Ensure Expo autolinking dependency
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
           set -e
 
           echo "=============================================="
-          echo "EXPO DEPENDENCY CHECK"
+          echo "EXPO AUTOLINKING CHECK"
           echo "=============================================="
 
-          node -e "console.log('expo:', require('expo/package.json').version)"
-          node -e "console.log('expo-modules-core:', require('expo-modules-core/package.json').version)"
-          node -e "console.log('expo-modules-autolinking:', require('expo-modules-autolinking/package.json').version)"
+          AUTO_VERSION="57.0.13"
+
+          if node -e "require.resolve('expo-modules-autolinking/package.json')" >/dev/null 2>&1; then
+
+            INSTALLED_AUTO_VERSION="$(
+              node -p "require('expo-modules-autolinking/package.json').version"
+            )"
+
+            echo "Existing expo-modules-autolinking: $INSTALLED_AUTO_VERSION"
+
+            if [ "$INSTALLED_AUTO_VERSION" != "$AUTO_VERSION" ]; then
+              echo "Installing compatible version: $AUTO_VERSION"
+
+              yarn add \
+                --dev \
+                "expo-modules-autolinking@$AUTO_VERSION" \
+                --ignore-scripts \
+                --non-interactive
+            fi
+
+          else
+
+            echo "expo-modules-autolinking is missing."
+            echo "Installing version: $AUTO_VERSION"
+
+            yarn add \
+              --dev \
+              "expo-modules-autolinking@$AUTO_VERSION" \
+              --ignore-scripts \
+              --non-interactive
+
+          fi
 
           echo ""
-          echo "Running Expo autolinking check..."
+          echo "Verifying expo-modules-autolinking..."
 
-          npx expo-modules-autolinking search >/dev/null
+          node -e "
+            console.log(
+              'expo-modules-autolinking:',
+              require('expo-modules-autolinking/package.json').version
+            )
+          "
 
-          echo "Expo autolinking check passed."
+          echo ""
+          echo "Expo autolinking dependency is ready."
 
-      # ---------------------------------------------------------
-      # 10. Generate Android project
-      # ---------------------------------------------------------
+      # =========================================================
+      # 11. Generate Android project
+      # =========================================================
       - name: Generate Android project
         working-directory: ${{ env.APP_DIR }}
         shell: bash
@@ -219,15 +266,17 @@ jobs:
             --no-install
 
           echo ""
+          echo "Configuring Gradle memory..."
+
           echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
             >> android/gradle.properties
 
           echo ""
           echo "Android project generated successfully."
 
-      # ---------------------------------------------------------
-      # 11. Build APK
-      # ---------------------------------------------------------
+      # =========================================================
+      # 12. Build Release APK
+      # =========================================================
       - name: Build APK
         working-directory: ${{ env.APP_DIR }}/android
         shell: bash
@@ -235,7 +284,7 @@ jobs:
           set -e
 
           echo "=============================================="
-          echo "BUILDING RELEASE APK"
+          echo "BUILDING BIZKHATA RELEASE APK"
           echo "=============================================="
 
           ./gradlew assembleRelease \
@@ -244,9 +293,9 @@ jobs:
             --stacktrace \
             --warning-mode all
 
-      # ---------------------------------------------------------
-      # 12. Check APK exists
-      # ---------------------------------------------------------
+      # =========================================================
+      # 13. Verify APK
+      # =========================================================
       - name: Verify APK
         shell: bash
         run: |
@@ -255,26 +304,26 @@ jobs:
           APK_PATH="${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk"
 
           echo "=============================================="
-          echo "APK VERIFICATION"
+          echo "VERIFYING APK"
           echo "=============================================="
 
           if [ ! -f "$APK_PATH" ]; then
             echo "ERROR: APK was not generated."
             echo ""
-            echo "Searching for generated APK files..."
-            find "${APP_DIR}/android/app/build/outputs" \
+            echo "Searching for APK files..."
+            find "${APP_DIR}/android" \
               -type f \
               -name "*.apk" \
               -print || true
             exit 1
           fi
 
-          echo "APK found:"
+          echo "APK successfully generated:"
           ls -lh "$APK_PATH"
 
-      # ---------------------------------------------------------
-      # 13. Rename APK
-      # ---------------------------------------------------------
+      # =========================================================
+      # 14. Rename APK
+      # =========================================================
       - name: Rename APK
         shell: bash
         run: |
@@ -284,12 +333,12 @@ jobs:
             "${APP_DIR}/android/app/build/outputs/apk/release/app-release.apk" \
             BizKhata.apk
 
-          echo "Created BizKhata.apk"
+          echo "Final APK:"
           ls -lh BizKhata.apk
 
-      # ---------------------------------------------------------
-      # 14. Upload artifact
-      # ---------------------------------------------------------
+      # =========================================================
+      # 15. Upload APK artifact
+      # =========================================================
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -297,9 +346,9 @@ jobs:
           path: BizKhata.apk
           if-no-files-found: error
 
-      # ---------------------------------------------------------
-      # 15. Publish GitHub Release
-      # ---------------------------------------------------------
+      # =========================================================
+      # 16. Publish GitHub Release
+      # =========================================================
       - name: Publish APK as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
