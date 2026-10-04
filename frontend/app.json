@@ -1,22 +1,22 @@
 {
   "expo": {
-    "name": "frontend",
-    "slug": "frontend",
+    "name": "BizKhata",
+"slug": "bizkhata",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
+"scheme": "bizkhata",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.bizkhatav.k19otj"
+      "bundleIdentifier": "com.bizkhata.app"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000000"
       },
-      "package": "com.emergent.bizkhatav.k19otj"
+      "package": "com.bizkhata.app"
     },
     "web": {
       "bundler": "metro",
