@@ -50,7 +50,7 @@ export default function Sales() {
       qc.invalidateQueries({ queryKey: ["products"] });
       toast.show(t("toast.deleted"));
     },
-    onError: () => toast.show(t("toast.error"), "error"),
+    onError: (e: any) => toast.show(`${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error"),
   });
 
   const onDelete = async (id: string) => {
@@ -99,11 +99,8 @@ export default function Sales() {
           )
         }
         renderItem={({ item }) => (
-          <Pressable
-            style={styles.row}
-            testID={`sale-row-${item.id}`}
-            onPress={() => canEdit && router.push(`/sale-form?id=${item.id}`)}
-          >
+          <View style={styles.row} testID={`sale-row-${item.id}`}>
+            <Pressable style={styles.rowMain} onPress={() => canEdit && router.push(`/sale-form?id=${item.id}`)}>
             <View style={[styles.rowIcon, { backgroundColor: colors.success }]}>
               <Icon name="arrow-down" size={16} color="#FFFFFF" />
             </View>
@@ -116,12 +113,13 @@ export default function Sales() {
               </AppText>
             </View>
             <AppText style={[styles.rowAmount, { color: colors.success }]}>{formatMoney(item.amount)}</AppText>
+            </Pressable>
             {canEdit ? (
-              <Pressable onPress={() => onDelete(item.id)} hitSlop={8} testID={`sale-delete-${item.id}`} style={styles.delBtn}>
+              <Pressable onPress={() => onDelete(item.id)} testID={`sale-delete-${item.id}`} style={styles.delBtn}>
                 <Icon name="trash-outline" size={20} color={colors.error} />
               </Pressable>
             ) : null}
-          </Pressable>
+          </View>
         )}
       />
 
@@ -164,7 +162,8 @@ const useStyles = makeStyles((colors) => ({
   rowTitle: { fontSize: 15, fontWeight: "700", color: colors.onSurface },
   rowSub: { fontSize: 13, color: colors.muted, marginTop: 2 },
   rowAmount: { fontSize: 16, fontWeight: "800" },
-  delBtn: { padding: spacing.xs },
+  delBtn: { padding: spacing.md },
+  rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md },
   fab: {
     position: "absolute",
     right: spacing.lg,

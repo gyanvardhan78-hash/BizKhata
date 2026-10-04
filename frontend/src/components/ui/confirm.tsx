@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { Alert, Modal, Platform, Pressable, View } from "react-native";
 
 import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
@@ -22,6 +22,20 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const styles = useStyles();
 
   const confirm = useCallback((o: ConfirmOptions) => {
+    // On phones use the system dialog: it is reliable on every Android version.
+    if (Platform.OS !== "web") {
+      return new Promise<boolean>((resolve) => {
+        Alert.alert(
+          o.title,
+          o.message,
+          [
+            { text: o.cancelLabel, style: "cancel", onPress: () => resolve(false) },
+            { text: o.confirmLabel, style: o.danger ? "destructive" : "default", onPress: () => resolve(true) },
+          ],
+          { cancelable: true, onDismiss: () => resolve(false) }
+        );
+      });
+    }
     setOpts(o);
     return new Promise<boolean>((resolve) => {
       resolver.current = resolve;

@@ -51,7 +51,7 @@ export default function Stock() {
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast.show(t("toast.deleted"));
     },
-    onError: () => toast.show(t("toast.error"), "error"),
+    onError: (e: any) => toast.show(`${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error"),
   });
 
   const onDelete = async (id: string) => {
@@ -117,11 +117,8 @@ export default function Stock() {
         renderItem={({ item }) => {
           const st = stockState(item);
           return (
-            <Pressable
-              style={styles.row}
-              testID={`product-row-${item.id}`}
-              onPress={() => canEdit && router.push(`/product-form?id=${item.id}`)}
-            >
+            <View style={styles.row} testID={`product-row-${item.id}`}>
+              <Pressable style={styles.rowMain} onPress={() => canEdit && router.push(`/product-form?id=${item.id}`)}>
               <View style={{ flex: 1, gap: 2 }}>
                 <AppText style={styles.rowTitle} numberOfLines={1}>
                   {item.name}
@@ -140,12 +137,13 @@ export default function Stock() {
               <View style={[styles.badge, { backgroundColor: badge[st] }]}>
                 <AppText style={styles.badgeText}>{badgeLabel[st]}</AppText>
               </View>
+              </Pressable>
               {canEdit ? (
-                <Pressable onPress={() => onDelete(item.id)} hitSlop={8} testID={`product-delete-${item.id}`} style={styles.delBtn}>
+                <Pressable onPress={() => onDelete(item.id)} testID={`product-delete-${item.id}`} style={styles.delBtn}>
                   <Icon name="trash-outline" size={20} color={colors.error} />
                 </Pressable>
               ) : null}
-            </Pressable>
+            </View>
           );
         }}
       />
@@ -192,7 +190,8 @@ const useStyles = makeStyles((colors) => ({
   expiry: { fontSize: 13, fontWeight: "600" },
   badge: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill },
   badgeText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
-  delBtn: { padding: spacing.xs },
+  delBtn: { padding: spacing.md },
+  rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md },
   fab: {
     position: "absolute",
     right: spacing.lg,
