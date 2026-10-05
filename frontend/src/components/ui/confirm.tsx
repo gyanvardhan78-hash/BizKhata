@@ -79,10 +79,12 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function useConfirm(): ConfirmContextValue {
+// Returns the confirm FUNCTION: const confirm = useConfirm(); const ok = await confirm({...});
+// (It used to return an object, so every call crashed silently with "confirm is not a function".)
+export function useConfirm(): ConfirmContextValue["confirm"] {
   const ctx = useContext(ConfirmContext);
   if (!ctx) throw new Error("useConfirm must be used within ConfirmProvider");
-  return ctx;
+  return ctx.confirm;
 }
 
 const useStyles = makeStyles((colors) => ({

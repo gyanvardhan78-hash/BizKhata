@@ -104,16 +104,16 @@ export default function Sales() {
               </View>
             ) : (
             <>
-            <Pressable style={styles.rowMain} onPress={() => canEdit && router.push(`/sale-form?id=${item.id}`)}>
+            <Pressable style={styles.rowMain} onPress={() => (item.bill_id ? router.push(`/bill-view?id=${item.bill_id}`) : canEdit && router.push(`/sale-form?id=${item.id}`))}>
             <View style={[styles.rowIcon, { backgroundColor: colors.success }]}>
-              <Icon name="arrow-down" size={16} color="#FFFFFF" />
+              <Icon name={item.bill_id ? "receipt" : "arrow-down"} size={16} color="#FFFFFF" />
             </View>
             <View style={{ flex: 1 }}>
               <AppText style={styles.rowTitle} numberOfLines={1}>
-                {item.product_name || item.customer_name || t("nav.sales")}
+                {item.bill_no ? t("udhaar.bill_ref", { no: item.bill_no }) : item.product_name || item.customer_name || t("nav.sales")}
               </AppText>
               <AppText style={styles.rowSub}>
-                {formatDate(item.date)} · {t(`payment.${item.payment_mode}`)}
+                {formatDate(item.date)} · {t(`payment.${item.payment_mode}`)}{item.bill_no && item.customer_name ? ` · ${item.customer_name}` : ""}
               </AppText>
             </View>
             <AppText style={[styles.rowAmount, { color: colors.success }]}>{formatMoney(item.amount)}</AppText>
@@ -129,6 +129,16 @@ export default function Sales() {
         )}
       />
 
+      {canEdit ? (
+        <Pressable
+          style={[styles.fabBill, { bottom: bottomChrome + spacing.lg }]}
+          onPress={() => router.push("/bill-form")}
+          testID="sales-fab-bill"
+        >
+          <Icon name="receipt-outline" size={22} color={colors.brandPrimary} />
+          <AppText style={styles.fabBillText}>{t("bill.new")}</AppText>
+        </Pressable>
+      ) : null}
       {canEdit ? (
         <Pressable
           style={[styles.fab, { bottom: bottomChrome + spacing.lg }]}
@@ -189,5 +199,18 @@ const useStyles = makeStyles((colors) => ({
     borderRadius: radius.pill,
     ...shadow1,
   },
+  fabBill: {
+    position: "absolute",
+    left: spacing.lg,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    backgroundColor: colors.brandSecondary,
+    paddingHorizontal: spacing.lg,
+    height: 56,
+    borderRadius: radius.pill,
+    ...shadow1,
+  },
+  fabBillText: { color: colors.onBrandSecondary, fontWeight: "800", fontSize: 15 },
   fabText: { color: colors.onBrandPrimary, fontWeight: "800", fontSize: 16 },
 }));

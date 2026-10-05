@@ -18,6 +18,8 @@ type Dashboard = {
   today_sales: number;
   today_expenses: number;
   today_profit: number;
+  udhaar_total?: number;
+  udhaar_customers?: number;
   recent: any[];
   low_stock: any[];
   expiring: any[];
@@ -113,6 +115,21 @@ export default function Home() {
           <ActionButton label={t("home.add_sale")} icon="add-circle" onPress={() => guardAdd("/sale-form")} testID="home-add-sale" primary />
           <ActionButton label={t("home.add_expense")} icon="remove-circle" onPress={() => guardAdd("/expense-form")} testID="home-add-expense" />
         </View>
+        <View style={styles.actionRow}>
+          <ActionButton label={t("home_extra.new_bill")} icon="receipt" onPress={() => guardAdd("/bill-form")} testID="home-new-bill" />
+          <ActionButton label={t("home_extra.udhaar")} icon="people" onPress={() => router.push("/customers")} testID="home-udhaar" />
+        </View>
+        {(data?.udhaar_total ?? 0) > 0 ? (
+          <Pressable onPress={() => router.push("/customers")} style={styles.udhaarStrip} testID="home-udhaar-strip">
+            <Icon name="people" size={20} color={colors.error} />
+            <View style={{ flex: 1 }}>
+              <AppText style={styles.udhaarLabel}>{t("udhaar.pending_on_home")}</AppText>
+              <AppText style={styles.udhaarValue}>{formatMoney(data?.udhaar_total ?? 0)}</AppText>
+            </View>
+            <AppText style={styles.udhaarPeople}>{t("udhaar.people_n", { n: data?.udhaar_customers ?? 0 })}</AppText>
+            <Icon name="chevron-forward" size={18} color={colors.muted} />
+          </Pressable>
+        ) : null}
         <Pressable onPress={() => router.push("/(tabs)/stock")} style={styles.stockBtn} testID="home-stock">
           <Icon name="cube" size={22} color={colors.brandPrimary} />
           <AppText style={styles.stockText}>{t("home.stock")}</AppText>
@@ -275,6 +292,17 @@ const useStyles = makeStyles((colors) => ({
     padding: spacing.lg,
     ...shadow1,
   },
+  udhaarStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    backgroundColor: "#FEE2E2",
+    borderRadius: radius.md,
+    padding: spacing.lg,
+  },
+  udhaarLabel: { color: "#991B1B", fontSize: 13, fontWeight: "700" },
+  udhaarValue: { color: "#991B1B", fontSize: 20, fontWeight: "800" },
+  udhaarPeople: { color: "#991B1B", fontSize: 13, fontWeight: "700" },
   stockText: { flex: 1, fontSize: 16, fontWeight: "700", color: colors.onSurface },
   alertStrip: {
     flexDirection: "row",

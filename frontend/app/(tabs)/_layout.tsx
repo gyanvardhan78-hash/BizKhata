@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import { Tabs } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Icon } from "@/src/components/ui/icon";
 import { useI18n } from "@/src/i18n";
@@ -17,6 +18,7 @@ const ICONS: Record<string, React.ComponentProps<typeof Icon>["name"]> = {
 export default function TabsLayout() {
   const { t, fontFamily } = useI18n();
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
 
   const labels: Record<string, string> = {
     index: t("nav.home"),
@@ -56,7 +58,14 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: colors.surfaceSecondary,
           borderTopColor: colors.divider,
-          ...(Platform.OS === "web" ? { height: 64 } : {}),
+          ...(Platform.OS === "web"
+            ? { height: 64 }
+            : {
+                // Lift the bar above Android's 3-button / gesture bar so labels are never cut off.
+                height: 60 + insets.bottom,
+                paddingBottom: insets.bottom + 6,
+                paddingTop: 6,
+              }),
         },
         tabBarItemStyle: { alignSelf: "center" },
         tabBarLabelStyle: { fontFamily, fontSize: 12, fontWeight: "600" },

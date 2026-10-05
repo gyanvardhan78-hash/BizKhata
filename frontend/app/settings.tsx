@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Platform, Pressable, ScrollView, Share, Switch, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +8,8 @@ import { AppText } from "@/src/components/ui/text";
 import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { Chips } from "@/src/components/ui/chips";
+import { Input } from "@/src/components/ui/input";
+import { Button } from "@/src/components/ui/button";
 import { useConfirm } from "@/src/components/ui/confirm";
 import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
@@ -28,7 +31,7 @@ export default function Settings() {
   const { signOut } = useAuth();
   const { data: profile } = useProfile();
   const isOwner = profile?.is_owner;
-  const settings = profile?.business?.settings ?? { batch_enabled: false, expiry_enabled: false };
+  const settings: { batch_enabled: boolean; expiry_enabled: boolean; block_oversell?: boolean } = profile?.business?.settings ?? { batch_enabled: false, expiry_enabled: false };
   const canEdit = profile?.can_edit !== false;
 
   const setLangMut = useMutation({
@@ -41,9 +44,24 @@ export default function Settings() {
   };
 
   const settingsMut = useMutation({
-    mutationFn: (body: { batch_enabled: boolean; expiry_enabled: boolean }) =>
+    mutationFn: (body: { batch_enabled: boolean; expiry_enabled: boolean; block_oversell?: boolean }) =>
       api("/profile/settings", { method: "PUT", body }),
     onSuccess: () => qc.invalidateQueries({ queryKey: profileKey }),
+  });
+
+  const [billPhone, setBillPhone] = useState("");
+  const [billAddress, setBillAddress] = useState("");
+  useEffect(() => {
+    setBillPhone(profile?.business?.bill_phone ?? "");
+    setBillAddress(profile?.business?.bill_address ?? "");
+  }, [profile?.business?.bill_phone, profile?.business?.bill_address]);
+  const detailsMut = useMutation({
+    mutationFn: () => api("/profile/bill-details", { method: "PUT", body: { phone: billPhone.trim() || null, address: billAddress.trim() || null } }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: profileKey });
+      toast.show(t("settings_extra.details_saved"));
+    },
+    onError: () => toast.show(t("toast.error"), "error"),
   });
 
   const demo = useMutation({
@@ -55,7 +73,7 @@ export default function Settings() {
     onError: () => toast.show(t("toast.error"), "error"),
   });
 
-  const download = async (kind: "sales" | "expenses" | "inventory") => {
+  const download = async (kind: "sales" | "expenses" | "inventory" | "customers") => {
     try {
       const csv = await api<string>(`/export?kind=${kind}`, { raw: true });
       if (Platform.OS === "web" && typeof document !== "undefined") {
@@ -121,11 +139,40 @@ export default function Settings() {
               />
             </Section>
 
+            {/* Stock rules */}
+            <Section title={t("settings_extra.stock_rules")}>
+              <Row
+                label={t("settings_extra.block_oversell")}
+                right={
+                  <Switch
+                    value={!!settings.block_oversell}
+                    onValueChange={(v) => {
+                      if (canEdit) settingsMut.mutate({ batch_enabled: settings.batch_enabled, expiry_enabled: settings.expiry_enabled, block_oversell: v });
+                    }}
+                    testID="settings-block-oversell"
+                  />
+                }
+              />
+              <View style={styles.helpRow}>
+                <AppText style={styles.helpText}>{t("settings_extra.block_oversell_help")}</AppText>
+              </View>
+            </Section>
+
+            {/* Bill details */}
+            <Section title={t("settings_extra.bill_details")}>
+              <View style={styles.formBox}>
+                <Input label={t("settings_extra.bill_phone")} value={billPhone} onChangeText={setBillPhone} keyboardType="phone-pad" testID="bill-phone" />
+                <Input label={t("settings_extra.bill_address")} value={billAddress} onChangeText={setBillAddress} testID="bill-address" />
+                {canEdit ? <Button label={t("settings_extra.save_details")} onPress={() => detailsMut.mutate()} loading={detailsMut.isPending} testID="bill-details-save" /> : null}
+              </View>
+            </Section>
+
             {/* Data */}
             <Section title={t("settings.data")}>
               <ActionRow icon="download-outline" label={`${t("settings.download_data")} · ${t("nav.sales")}`} onPress={() => download("sales")} testID="download-sales" />
               <ActionRow icon="download-outline" label={`${t("settings.download_data")} · ${t("nav.expenses")}`} onPress={() => download("expenses")} testID="download-expenses" />
               <ActionRow icon="download-outline" label={`${t("settings.download_data")} · ${t("nav.stock")}`} onPress={() => download("inventory")} testID="download-inventory" />
+              <ActionRow icon="download-outline" label={`${t("settings.download_data")} · ${t("settings_extra.customers_csv")}`} onPress={() => download("customers")} testID="download-customers" />
             </Section>
 
             {/* Sample data */}
@@ -208,6 +255,9 @@ const useStyles = makeStyles((colors) => ({
     borderBottomWidth: 1,
     borderBottomColor: colors.divider,
   },
+  helpRow: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
+  helpText: { fontSize: 13, color: colors.muted },
+  formBox: { padding: spacing.lg, gap: spacing.md },
   rowLabel: { fontSize: 15, fontWeight: "600", color: colors.onSurface },
   value: { fontSize: 15, fontWeight: "700", color: colors.muted },
   logout: {

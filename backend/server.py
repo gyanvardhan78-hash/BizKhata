@@ -3,6 +3,8 @@ from fastapi.responses import PlainTextResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
+from payments_config import public_razorpay_status
 import os
 import io
 import csv
@@ -218,6 +220,18 @@ class LanguageIn(BaseModel):
 class SettingsIn(BaseModel):
     batch_enabled: bool
     expiry_enabled: bool
+    block_oversell: Optional[bool] = None
+
+
+class BillDetailsIn(BaseModel):
+    phone: Optional[str] = None
+    address: Optional[str] = None
+
+    @field_validator("phone", "address")
+    @classmethod
+    def clean(cls, v):
+        v = (v or "").strip()
+        return v[:200] or None
 
 
 class SaleIn(BaseModel):
@@ -227,6 +241,7 @@ class SaleIn(BaseModel):
     quantity: Optional[float] = None
     payment_mode: Literal["cash", "upi", "card", "credit"]
     customer_name: Optional[str] = None
+    customer_id: Optional[str] = None
     note: Optional[str] = None
 
     @field_validator("amount")
@@ -234,6 +249,85 @@ class SaleIn(BaseModel):
     def amount_positive(cls, v):
         if v is None or v <= 0:
             raise ValueError("Amount must be greater than 0")
+        return round(float(v), 2)
+
+
+class CustomerIn(BaseModel):
+    name: str
+    phone: Optional[str] = None
+    note: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def name_req(cls, v):
+        if not v or not v.strip():
+            raise ValueError("Customer name required")
+        return v.strip()[:100]
+
+    @field_validator("phone", "note")
+    @classmethod
+    def clean_opt(cls, v):
+        v = (v or "").strip()
+        return v[:200] or None
+
+
+class CustomerPaymentIn(BaseModel):
+    date: str
+    amount: float
+    payment_mode: Literal["cash", "upi", "card"] = "cash"
+    note: Optional[str] = None
+
+    @field_validator("amount")
+    @classmethod
+    def amount_positive(cls, v):
+        if v is None or v <= 0:
+            raise ValueError("Amount must be greater than 0")
+        return round(float(v), 2)
+
+
+class BillItemIn(BaseModel):
+    product_id: Optional[str] = None
+    name: str
+    unit: Optional[str] = None
+    quantity: float
+    price: float
+
+    @field_validator("name")
+    @classmethod
+    def name_req(cls, v):
+        if not v or not v.strip():
+            raise ValueError("Item name required")
+        return v.strip()[:120]
+
+    @field_validator("quantity")
+    @classmethod
+    def qty_positive(cls, v):
+        if v is None or v <= 0:
+            raise ValueError("Quantity must be greater than 0")
+        return float(v)
+
+    @field_validator("price")
+    @classmethod
+    def price_ok(cls, v):
+        if v is None or v < 0:
+            raise ValueError("Price cannot be negative")
+        return round(float(v), 2)
+
+
+class BillIn(BaseModel):
+    date: str
+    items: List[BillItemIn] = Field(min_length=1, max_length=100)
+    discount: float = 0
+    payment_mode: Literal["cash", "upi", "card", "credit"]
+    customer_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    note: Optional[str] = None
+
+    @field_validator("discount")
+    @classmethod
+    def discount_ok(cls, v):
+        if v is None or v < 0:
+            raise ValueError("Discount cannot be negative")
         return round(float(v), 2)
 
 
@@ -421,11 +515,72 @@ async def set_language(payload: LanguageIn, user: dict = Depends(get_current_use
 
 @api_router.put("/profile/settings")
 async def set_settings(payload: SettingsIn, user: dict = Depends(require_customer)):
-    await db.businesses.update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"settings.batch_enabled": payload.batch_enabled,
-                  "settings.expiry_enabled": payload.expiry_enabled}})
-    return {"batch_enabled": payload.batch_enabled, "expiry_enabled": payload.expiry_enabled}
+    update = {"settings.batch_enabled": payload.batch_enabled,
+              "settings.expiry_enabled": payload.expiry_enabled}
+    if payload.block_oversell is not None:
+        update["settings.block_oversell"] = payload.block_oversell
+    await db.businesses.update_one({"user_id": user["user_id"]}, {"$set": update})
+    return {"batch_enabled": payload.batch_enabled, "expiry_enabled": payload.expiry_enabled,
+            "block_oversell": payload.block_oversell}
+
+
+@api_router.put("/profile/bill-details")
+async def set_bill_details(payload: BillDetailsIn, user: dict = Depends(require_customer_edit)):
+    await db.businesses.update_one({"user_id": user["user_id"]},
+                                   {"$set": {"bill_phone": payload.phone, "bill_address": payload.address}})
+    return {"bill_phone": payload.phone, "bill_address": payload.address}
+
+
+@api_router.get("/payments/status")
+async def payments_status(user: dict = Depends(get_current_user)):
+    """Tells the app whether Razorpay keys are set and in which mode. Never returns secrets."""
+    return public_razorpay_status()
+
+
+# ---------------------------------------------------------------------------
+# UDHAAR (customer credit) + STOCK HELPERS
+# ---------------------------------------------------------------------------
+async def block_oversell_enabled(uid: str) -> bool:
+    b = await db.businesses.find_one({"user_id": uid}, {"_id": 0, "settings": 1})
+    return bool(((b or {}).get("settings") or {}).get("block_oversell", False))
+
+
+async def get_customer_or_400(uid: str, customer_id: str) -> dict:
+    c = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=400, detail="Customer not found")
+    return c
+
+
+async def customer_totals(uid: str) -> dict:
+    """{customer_id: {"credit": x, "paid": y}} from live (not deleted) records."""
+    sales = await db.sales.find(
+        {"user_id": uid, "deleted_at": None, "payment_mode": "credit", "customer_id": {"$ne": None}},
+        {"_id": 0, "customer_id": 1, "amount": 1}).to_list(100000)
+    pays = await db.customer_payments.find(
+        {"user_id": uid, "deleted_at": None}, {"_id": 0, "customer_id": 1, "amount": 1}).to_list(100000)
+    out: dict = {}
+    for r in sales:
+        out.setdefault(r["customer_id"], {"credit": 0.0, "paid": 0.0})["credit"] += r["amount"]
+    for r in pays:
+        out.setdefault(r["customer_id"], {"credit": 0.0, "paid": 0.0})["paid"] += r["amount"]
+    return out
+
+
+async def udhaar_summary(uid: str) -> dict:
+    customers = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0, "id": 1}).to_list(100000)
+    totals = await customer_totals(uid)
+    total = 0.0
+    n = 0
+    for c in customers:
+        t = totals.get(c["id"])
+        if not t:
+            continue
+        bal = round(t["credit"] - t["paid"], 2)
+        if bal > 0.004:
+            total += bal
+            n += 1
+    return {"udhaar_total": round(total, 2), "udhaar_customers": n}
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +602,9 @@ async def dashboard(user: dict = Depends(require_customer)):
     merged.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
     alerts = await product_alerts_for(uid)
+    udhaar = await udhaar_summary(uid)
     return {
+        **udhaar,
         "date": today,
         "today_sales": total_sales,
         "today_expenses": total_expenses,
@@ -478,13 +635,21 @@ async def list_sales(user: dict = Depends(require_customer),
 @api_router.post("/sales")
 async def create_sale(payload: SaleIn, user: dict = Depends(require_customer_edit)):
     uid = user["user_id"]
-    doc = {"id": new_id("sale"), "user_id": uid, **payload.model_dump(),
+    data = payload.model_dump()
+    if payload.payment_mode == "credit" and not payload.customer_id:
+        raise HTTPException(status_code=400, detail="customer_required")
+    if payload.customer_id:
+        customer = await get_customer_or_400(uid, payload.customer_id)
+        data["customer_name"] = customer["name"]
+    doc = {"id": new_id("sale"), "user_id": uid, **data,
            "product_name": None, "created_at": now_utc().isoformat(), "deleted_at": None}
     if payload.product_id:
         product = await db.products.find_one({"id": payload.product_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
         if not product:
             raise HTTPException(status_code=400, detail="Product not found")
         qty = payload.quantity or 0
+        if qty > 0 and qty > product.get("quantity", 0) and await block_oversell_enabled(uid):
+            raise HTTPException(status_code=400, detail="insufficient_stock")
         doc["product_name"] = product["name"]
         if qty > 0:
             await db.products.update_one({"id": payload.product_id, "user_id": uid},
@@ -501,20 +666,34 @@ async def update_sale(sale_id: str, payload: SaleIn, user: dict = Depends(requir
     existing = await db.sales.find_one({"id": sale_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Sale not found")
-    # restore previous stock
-    if existing.get("product_id") and existing.get("quantity"):
-        await db.products.update_one({"id": existing["product_id"], "user_id": uid},
-                                     {"$inc": {"quantity": existing["quantity"]}})
+    if existing.get("bill_id"):
+        raise HTTPException(status_code=400, detail="bill_sale_locked")
     update = payload.model_dump()
+    if payload.payment_mode == "credit" and not payload.customer_id:
+        raise HTTPException(status_code=400, detail="customer_required")
+    if payload.customer_id:
+        customer = await get_customer_or_400(uid, payload.customer_id)
+        update["customer_name"] = customer["name"]
     update["product_name"] = None
+    product = None
     if payload.product_id:
         product = await db.products.find_one({"id": payload.product_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
         if not product:
             raise HTTPException(status_code=400, detail="Product not found")
         update["product_name"] = product["name"]
-        if payload.quantity:
-            await db.products.update_one({"id": payload.product_id, "user_id": uid},
-                                         {"$inc": {"quantity": -payload.quantity}})
+        if payload.quantity and await block_oversell_enabled(uid):
+            available = product.get("quantity", 0)
+            if existing.get("product_id") == payload.product_id:
+                available += existing.get("quantity") or 0
+            if payload.quantity > available:
+                raise HTTPException(status_code=400, detail="insufficient_stock")
+    # all checks passed: now move stock
+    if existing.get("product_id") and existing.get("quantity"):
+        await db.products.update_one({"id": existing["product_id"], "user_id": uid},
+                                     {"$inc": {"quantity": existing["quantity"]}})
+    if product and payload.quantity:
+        await db.products.update_one({"id": payload.product_id, "user_id": uid},
+                                     {"$inc": {"quantity": -payload.quantity}})
     await db.sales.update_one({"id": sale_id, "user_id": uid}, {"$set": update})
     await touch_active(uid)
     return {**existing, **update}
@@ -526,6 +705,9 @@ async def delete_sale(sale_id: str, user: dict = Depends(require_customer_edit))
     existing = await db.sales.find_one({"id": sale_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Sale not found")
+    if existing.get("bill_id"):
+        await delete_bill_and_restore(uid, existing["bill_id"])
+        return {"ok": True}
     if existing.get("product_id") and existing.get("quantity"):
         await db.products.update_one({"id": existing["product_id"], "user_id": uid},
                                      {"$inc": {"quantity": existing["quantity"]}})
@@ -748,6 +930,15 @@ async def export_data(kind: str = Query("sales"), user: dict = Depends(require_c
                  r.get("batch_number") or "", r.get("expiry_date") or ""] for r in rows]
         return rows_to_csv(["Name", "Unit", "PurchasePrice", "SellingPrice", "Quantity",
                             "LowStockLevel", "Batch", "Expiry"], data)
+    if kind == "customers":
+        rows = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)
+        totals = await customer_totals(uid)
+        data = []
+        for r in rows:
+            t = totals.get(r["id"], {"credit": 0.0, "paid": 0.0})
+            data.append([r["name"], r.get("phone") or "", round(t["credit"], 2), round(t["paid"], 2),
+                         round(t["credit"] - t["paid"], 2)])
+        return rows_to_csv(["Name", "Phone", "TotalCredit", "TotalReceived", "Pending"], data)
     raise HTTPException(status_code=400, detail="Invalid export kind")
 
 
@@ -803,6 +994,227 @@ async def clear_demo(user: dict = Depends(require_customer_edit)):
     await db.sales.update_many({"user_id": uid, "demo": True}, {"$set": {"deleted_at": now_utc().isoformat()}})
     await db.expenses.update_many({"user_id": uid, "demo": True}, {"$set": {"deleted_at": now_utc().isoformat()}})
     await db.products.update_many({"user_id": uid, "demo": True}, {"$set": {"deleted_at": now_utc().isoformat()}})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# CUSTOMERS + UDHAAR LEDGER
+# ---------------------------------------------------------------------------
+async def customer_balance(uid: str, customer_id: str) -> dict:
+    t = (await customer_totals(uid)).get(customer_id, {"credit": 0.0, "paid": 0.0})
+    return {"credit_total": round(t["credit"], 2), "paid_total": round(t["paid"], 2),
+            "balance": round(t["credit"] - t["paid"], 2)}
+
+
+@api_router.get("/customers")
+async def list_customers(user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    rows = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(10000)
+    totals = await customer_totals(uid)
+    owed = 0.0
+    for r in rows:
+        t = totals.get(r["id"], {"credit": 0.0, "paid": 0.0})
+        r["credit_total"] = round(t["credit"], 2)
+        r["paid_total"] = round(t["paid"], 2)
+        r["balance"] = round(t["credit"] - t["paid"], 2)
+        if r["balance"] > 0:
+            owed += r["balance"]
+    rows.sort(key=lambda r: (-r["balance"], r["name"].lower()))
+    return {"items": rows, "count": len(rows), "total_outstanding": round(owed, 2)}
+
+
+@api_router.post("/customers")
+async def create_customer(payload: CustomerIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    dup = await db.customers.find_one(
+        {"user_id": uid, "deleted_at": None, "name_lower": payload.name.lower(), "phone": payload.phone}, {"_id": 0})
+    if dup:
+        raise HTTPException(status_code=400, detail="customer_exists")
+    doc = {"id": new_id("cust"), "user_id": uid, "name": payload.name, "name_lower": payload.name.lower(),
+           "phone": payload.phone, "note": payload.note,
+           "created_at": now_utc().isoformat(), "deleted_at": None}
+    await db.customers.insert_one(dict(doc))
+    await touch_active(uid)
+    doc.pop("_id", None)
+    doc.pop("name_lower", None)
+    return {**doc, "credit_total": 0, "paid_total": 0, "balance": 0}
+
+
+@api_router.put("/customers/{customer_id}")
+async def update_customer(customer_id: str, payload: CustomerIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    existing = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note}
+    await db.customers.update_one({"id": customer_id, "user_id": uid}, {"$set": upd})
+    # keep old records readable under the new name
+    await db.sales.update_many({"user_id": uid, "customer_id": customer_id}, {"$set": {"customer_name": payload.name}})
+    await db.bills.update_many({"user_id": uid, "customer_id": customer_id}, {"$set": {"customer_name": payload.name}})
+    upd.pop("name_lower")
+    return {**existing, **upd}
+
+
+@api_router.delete("/customers/{customer_id}")
+async def delete_customer(customer_id: str, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    existing = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    bal = await customer_balance(uid, customer_id)
+    if abs(bal["balance"]) > 0.004:
+        raise HTTPException(status_code=400, detail="customer_has_balance")
+    await db.customers.update_one({"id": customer_id, "user_id": uid}, {"$set": {"deleted_at": now_utc().isoformat()}})
+    return {"ok": True}
+
+
+@api_router.get("/customers/{customer_id}/ledger")
+async def customer_ledger(customer_id: str, user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    customer = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None},
+                                           {"_id": 0, "name_lower": 0})
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    sales = await db.sales.find({"user_id": uid, "deleted_at": None, "payment_mode": "credit",
+                                 "customer_id": customer_id}, {"_id": 0}).to_list(100000)
+    pays = await db.customer_payments.find({"user_id": uid, "deleted_at": None,
+                                            "customer_id": customer_id}, {"_id": 0}).to_list(100000)
+    entries = [{"type": "sale", "id": r["id"], "date": r["date"], "amount": r["amount"],
+                "bill_id": r.get("bill_id"), "bill_no": r.get("bill_no"),
+                "note": r.get("note"), "created_at": r.get("created_at", "")} for r in sales]
+    entries += [{"type": "payment", "id": r["id"], "date": r["date"], "amount": r["amount"],
+                 "payment_mode": r.get("payment_mode"), "note": r.get("note"),
+                 "created_at": r.get("created_at", "")} for r in pays]
+    entries.sort(key=lambda e: (e["date"], e["created_at"]))
+    running = 0.0
+    for e in entries:
+        running += e["amount"] if e["type"] == "sale" else -e["amount"]
+        e["running_balance"] = round(running, 2)
+    entries.reverse()  # newest first
+    bal = await customer_balance(uid, customer_id)
+    return {"customer": customer, **bal, "entries": entries}
+
+
+@api_router.post("/customers/{customer_id}/payments")
+async def receive_payment(customer_id: str, payload: CustomerPaymentIn,
+                          user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    customer = await get_customer_or_400(uid, customer_id)
+    bal = await customer_balance(uid, customer_id)
+    if payload.amount > bal["balance"] + 0.004:
+        raise HTTPException(status_code=400, detail="exceeds_balance")
+    doc = {"id": new_id("cpay"), "user_id": uid, "customer_id": customer_id, "customer_name": customer["name"],
+           "date": payload.date, "amount": payload.amount, "payment_mode": payload.payment_mode,
+           "note": payload.note, "created_at": now_utc().isoformat(), "deleted_at": None}
+    await db.customer_payments.insert_one(dict(doc))
+    await touch_active(uid)
+    doc.pop("_id", None)
+    return {**doc, "balance": round(bal["balance"] - payload.amount, 2)}
+
+
+@api_router.delete("/customer-payments/{payment_id}")
+async def delete_customer_payment(payment_id: str, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    existing = await db.customer_payments.find_one({"id": payment_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    await db.customer_payments.update_one({"id": payment_id, "user_id": uid},
+                                          {"$set": {"deleted_at": now_utc().isoformat()}})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# BILLS (multi-item invoices). Each bill also writes one row in `sales`, so the
+# dashboard, reports, CSV export and udhaar ledger keep working unchanged.
+# ---------------------------------------------------------------------------
+async def next_bill_no(uid: str) -> str:
+    doc = await db.counters.find_one_and_update(
+        {"_id": f"bill:{uid}"}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
+    return f"INV-{doc['seq']:04d}"
+
+
+async def delete_bill_and_restore(uid: str, bill_id: str):
+    bill = await db.bills.find_one({"id": bill_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    for it in bill.get("items", []):
+        if it.get("product_id") and it.get("quantity"):
+            await db.products.update_one({"id": it["product_id"], "user_id": uid},
+                                         {"$inc": {"quantity": it["quantity"]}})
+    ts = now_utc().isoformat()
+    await db.bills.update_one({"id": bill_id, "user_id": uid}, {"$set": {"deleted_at": ts}})
+    await db.sales.update_one({"id": bill.get("sale_id"), "user_id": uid}, {"$set": {"deleted_at": ts}})
+
+
+@api_router.post("/bills")
+async def create_bill(payload: BillIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    if payload.payment_mode == "credit" and not payload.customer_id:
+        raise HTTPException(status_code=400, detail="customer_required")
+    customer = await get_customer_or_400(uid, payload.customer_id) if payload.customer_id else None
+
+    items, need, products = [], {}, {}
+    for it in payload.items:
+        product = None
+        if it.product_id:
+            product = products.get(it.product_id) or await db.products.find_one(
+                {"id": it.product_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+            if not product:
+                raise HTTPException(status_code=400, detail="Product not found")
+            products[it.product_id] = product
+            need[it.product_id] = need.get(it.product_id, 0) + it.quantity
+        items.append({"product_id": it.product_id, "name": it.name,
+                      "unit": it.unit or (product or {}).get("unit"),
+                      "quantity": it.quantity, "price": it.price,
+                      "amount": round(it.quantity * it.price, 2)})
+
+    if await block_oversell_enabled(uid):
+        for pid, q in need.items():
+            if q > products[pid].get("quantity", 0):
+                raise HTTPException(status_code=400, detail="insufficient_stock")
+
+    subtotal = round(sum(i["amount"] for i in items), 2)
+    if payload.discount > subtotal:
+        raise HTTPException(status_code=400, detail="discount_too_high")
+    total = round(subtotal - payload.discount, 2)
+    if total <= 0:
+        raise HTTPException(status_code=400, detail="Total must be greater than 0")
+
+    # all checks passed: now change stock and save
+    for pid, q in need.items():
+        await db.products.update_one({"id": pid, "user_id": uid}, {"$inc": {"quantity": -q}})
+    bill_no = await next_bill_no(uid)
+    bill_id, sale_id, ts = new_id("bill"), new_id("sale"), now_utc().isoformat()
+    cust_name = customer["name"] if customer else ((payload.customer_name or "").strip() or None)
+    bill = {"id": bill_id, "user_id": uid, "bill_no": bill_no, "date": payload.date, "items": items,
+            "subtotal": subtotal, "discount": payload.discount, "total": total,
+            "payment_mode": payload.payment_mode, "customer_id": payload.customer_id,
+            "customer_name": cust_name, "note": payload.note, "sale_id": sale_id,
+            "created_at": ts, "deleted_at": None}
+    sale = {"id": sale_id, "user_id": uid, "date": payload.date, "amount": total, "product_id": None,
+            "quantity": None, "product_name": None, "payment_mode": payload.payment_mode,
+            "customer_id": payload.customer_id, "customer_name": cust_name, "note": payload.note,
+            "bill_id": bill_id, "bill_no": bill_no, "created_at": ts, "deleted_at": None}
+    await db.bills.insert_one(dict(bill))
+    await db.sales.insert_one(dict(sale))
+    await touch_active(uid)
+    return bill
+
+
+@api_router.get("/bills/{bill_id}")
+async def get_bill(bill_id: str, user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    bill = await db.bills.find_one({"id": bill_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    biz = await get_business(user) or {}
+    return {"bill": bill, "business": {"name": biz.get("name"), "phone": biz.get("bill_phone"),
+                                       "address": biz.get("bill_address"), "language": biz.get("language", "en")}}
+
+
+@api_router.delete("/bills/{bill_id}")
+async def delete_bill(bill_id: str, user: dict = Depends(require_customer_edit)):
+    await delete_bill_and_restore(user["user_id"], bill_id)
     return {"ok": True}
 
 
