@@ -2,7 +2,7 @@
   "expo": {
     "name": "BizKhata",
     "slug": "bizkhata",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "bizkhata",
@@ -17,7 +17,7 @@
         "backgroundColor": "#2563EB"
       },
       "package": "com.bizkhata.app",
-      "versionCode": 5
+      "versionCode": 6
     },
     "web": {
       "bundler": "metro",

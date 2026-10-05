@@ -44,9 +44,12 @@ export default function Settings() {
   };
 
   const settingsMut = useMutation({
-    mutationFn: (body: { batch_enabled: boolean; expiry_enabled: boolean; block_oversell?: boolean }) =>
+    mutationFn: (body: { batch_enabled: boolean; expiry_enabled: boolean; block_oversell?: boolean; udhaar_overdue_days?: number }) =>
       api("/profile/settings", { method: "PUT", body }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: profileKey }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: profileKey });
+      qc.invalidateQueries({ queryKey: ["alerts"] });
+    },
   });
 
   const [billPhone, setBillPhone] = useState("");
@@ -155,6 +158,16 @@ export default function Settings() {
               />
               <View style={styles.helpRow}>
                 <AppText style={styles.helpText}>{t("settings_extra.block_oversell_help")}</AppText>
+              </View>
+              <View style={styles.formBox}>
+                <AppText style={styles.helpText}>{t("alerts.overdue_after")}</AppText>
+                <Chips
+                  options={[3, 7, 15, 30].map((n) => ({ value: String(n), label: t("alerts.days", { n }) }))}
+                  value={String((settings as any).udhaar_overdue_days ?? 7)}
+                  onChange={(v) => { if (canEdit) settingsMut.mutate({ batch_enabled: settings.batch_enabled, expiry_enabled: settings.expiry_enabled, udhaar_overdue_days: parseInt(v, 10) } as any); }}
+                  wrap
+                  testIDPrefix="overdue-days"
+                />
               </View>
             </Section>
 

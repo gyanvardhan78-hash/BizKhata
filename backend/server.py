@@ -9,6 +9,11 @@ import os
 import io
 import csv
 import logging
+import calendar
+import base64
+import re
+import zipfile
+from xml.sax.saxutils import escape as xml_escape
 import uuid
 from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
@@ -221,6 +226,7 @@ class SettingsIn(BaseModel):
     batch_enabled: bool
     expiry_enabled: bool
     block_oversell: Optional[bool] = None
+    udhaar_overdue_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class BillDetailsIn(BaseModel):
@@ -256,6 +262,19 @@ class CustomerIn(BaseModel):
     name: str
     phone: Optional[str] = None
     note: Optional[str] = None
+    remind_on: Optional[str] = None
+
+    @field_validator("remind_on")
+    @classmethod
+    def remind_ok(cls, v):
+        v = (v or "").strip()
+        if not v:
+            return None
+        try:
+            date.fromisoformat(v)
+        except ValueError:
+            raise ValueError("Reminder date must be YYYY-MM-DD")
+        return v
 
     @field_validator("name")
     @classmethod
@@ -269,6 +288,40 @@ class CustomerIn(BaseModel):
     def clean_opt(cls, v):
         v = (v or "").strip()
         return v[:200] or None
+
+
+class SupplierIn(BaseModel):
+    name: str
+    phone: Optional[str] = None
+    note: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def name_req(cls, v):
+        if not v or not v.strip():
+            raise ValueError("Supplier name required")
+        return v.strip()[:100]
+
+    @field_validator("phone", "note")
+    @classmethod
+    def clean_opt(cls, v):
+        v = (v or "").strip()
+        return v[:200] or None
+
+
+class SupplierEntryIn(BaseModel):
+    type: Literal["purchase", "payment"]
+    date: str
+    amount: float
+    payment_mode: Literal["cash", "upi", "card"] = "cash"
+    note: Optional[str] = None
+
+    @field_validator("amount")
+    @classmethod
+    def amount_positive(cls, v):
+        if v is None or v <= 0:
+            raise ValueError("Amount must be greater than 0")
+        return round(float(v), 2)
 
 
 class CustomerPaymentIn(BaseModel):
@@ -519,6 +572,8 @@ async def set_settings(payload: SettingsIn, user: dict = Depends(require_custome
               "settings.expiry_enabled": payload.expiry_enabled}
     if payload.block_oversell is not None:
         update["settings.block_oversell"] = payload.block_oversell
+    if payload.udhaar_overdue_days is not None:
+        update["settings.udhaar_overdue_days"] = payload.udhaar_overdue_days
     await db.businesses.update_one({"user_id": user["user_id"]}, {"$set": update})
     return {"batch_enabled": payload.batch_enabled, "expiry_enabled": payload.expiry_enabled,
             "block_oversell": payload.block_oversell}
@@ -1011,8 +1066,10 @@ async def list_customers(user: dict = Depends(require_customer)):
     uid = user["user_id"]
     rows = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(10000)
     totals = await customer_totals(uid)
+    aging = await udhaar_aging(uid)
     owed = 0.0
     for r in rows:
+        r["oldest_days"] = (aging.get(r["id"]) or {}).get("oldest_days")
         t = totals.get(r["id"], {"credit": 0.0, "paid": 0.0})
         r["credit_total"] = round(t["credit"], 2)
         r["paid_total"] = round(t["paid"], 2)
@@ -1031,7 +1088,7 @@ async def create_customer(payload: CustomerIn, user: dict = Depends(require_cust
     if dup:
         raise HTTPException(status_code=400, detail="customer_exists")
     doc = {"id": new_id("cust"), "user_id": uid, "name": payload.name, "name_lower": payload.name.lower(),
-           "phone": payload.phone, "note": payload.note,
+           "phone": payload.phone, "note": payload.note, "remind_on": payload.remind_on,
            "created_at": now_utc().isoformat(), "deleted_at": None}
     await db.customers.insert_one(dict(doc))
     await touch_active(uid)
@@ -1046,7 +1103,8 @@ async def update_customer(customer_id: str, payload: CustomerIn, user: dict = De
     existing = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Customer not found")
-    upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note}
+    upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note,
+           "remind_on": payload.remind_on}
     await db.customers.update_one({"id": customer_id, "user_id": uid}, {"$set": upd})
     # keep old records readable under the new name
     await db.sales.update_many({"user_id": uid, "customer_id": customer_id}, {"$set": {"customer_name": payload.name}})
@@ -1092,7 +1150,8 @@ async def customer_ledger(customer_id: str, user: dict = Depends(require_custome
         e["running_balance"] = round(running, 2)
     entries.reverse()  # newest first
     bal = await customer_balance(uid, customer_id)
-    return {"customer": customer, **bal, "entries": entries}
+    age = (await udhaar_aging(uid)).get(customer_id) or {}
+    return {"customer": customer, **bal, "oldest_days": age.get("oldest_days"), "entries": entries}
 
 
 @api_router.post("/customers/{customer_id}/payments")
@@ -1216,6 +1275,474 @@ async def get_bill(bill_id: str, user: dict = Depends(require_customer)):
 async def delete_bill(bill_id: str, user: dict = Depends(require_customer_edit)):
     await delete_bill_and_restore(user["user_id"], bill_id)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# UDHAAR AGEING, SUPPLIER DUES, CASH FLOW, MONTHLY REPORT, ALERTS  (Stage 2)
+# ---------------------------------------------------------------------------
+MODES = ["cash", "upi", "card"]
+
+
+async def udhaar_overdue_days(uid: str) -> int:
+    b = await db.businesses.find_one({"user_id": uid}, {"_id": 0, "settings": 1})
+    return int(((b or {}).get("settings") or {}).get("udhaar_overdue_days", 7) or 7)
+
+
+async def udhaar_aging(uid: str, as_of: Optional[str] = None) -> dict:
+    """Per customer: pending balance, age of the oldest unpaid credit sale, and age buckets.
+    Payments are matched against the oldest credit sales first (FIFO)."""
+    as_of_d = date.fromisoformat(as_of) if as_of else now_utc().date()
+    cutoff = as_of_d.isoformat()
+    sales = await db.sales.find(
+        {"user_id": uid, "deleted_at": None, "payment_mode": "credit", "customer_id": {"$ne": None},
+         "date": {"$lte": cutoff}}, {"_id": 0, "customer_id": 1, "amount": 1, "date": 1}).to_list(100000)
+    pays = await db.customer_payments.find(
+        {"user_id": uid, "deleted_at": None, "date": {"$lte": cutoff}},
+        {"_id": 0, "customer_id": 1, "amount": 1}).to_list(100000)
+    paid: dict = {}
+    for r in pays:
+        paid[r["customer_id"]] = paid.get(r["customer_id"], 0.0) + r["amount"]
+    grouped: dict = {}
+    for r in sales:
+        grouped.setdefault(r["customer_id"], []).append(r)
+    out: dict = {}
+    for cid, lst in grouped.items():
+        lst.sort(key=lambda x: x["date"])
+        left_paid = paid.get(cid, 0.0)
+        buckets = {"d0_30": 0.0, "d31_60": 0.0, "d61_90": 0.0, "d90_plus": 0.0}
+        oldest, bal = None, 0.0
+        for r in lst:
+            used = min(r["amount"], left_paid)
+            left_paid -= used
+            left = round(r["amount"] - used, 2)
+            if left <= 0.004:
+                continue
+            age = (as_of_d - date.fromisoformat(r["date"])).days
+            oldest = age if oldest is None else max(oldest, age)
+            key = "d0_30" if age <= 30 else "d31_60" if age <= 60 else "d61_90" if age <= 90 else "d90_plus"
+            buckets[key] += left
+            bal += left
+        if bal > 0.004:
+            out[cid] = {"balance": round(bal, 2), "oldest_days": oldest,
+                        "buckets": {k: round(v, 2) for k, v in buckets.items()}}
+    return out
+
+
+async def supplier_totals(uid: str) -> dict:
+    rows = await db.supplier_entries.find({"user_id": uid, "deleted_at": None},
+                                          {"_id": 0, "supplier_id": 1, "type": 1, "amount": 1}).to_list(100000)
+    out: dict = {}
+    for r in rows:
+        t = out.setdefault(r["supplier_id"], {"purchases": 0.0, "paid": 0.0})
+        t["purchases" if r["type"] == "purchase" else "paid"] += r["amount"]
+    return out
+
+
+async def get_supplier_or_404(uid: str, supplier_id: str) -> dict:
+    sup = await db.suppliers.find_one({"id": supplier_id, "user_id": uid, "deleted_at": None}, {"_id": 0, "name_lower": 0})
+    if not sup:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    return sup
+
+
+@api_router.get("/suppliers")
+async def list_suppliers(user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    rows = await db.suppliers.find({"user_id": uid, "deleted_at": None}, {"_id": 0, "name_lower": 0}).to_list(10000)
+    totals = await supplier_totals(uid)
+    owed = 0.0
+    for r in rows:
+        t = totals.get(r["id"], {"purchases": 0.0, "paid": 0.0})
+        r["purchases_total"], r["paid_total"] = round(t["purchases"], 2), round(t["paid"], 2)
+        r["balance"] = round(t["purchases"] - t["paid"], 2)
+        if r["balance"] > 0:
+            owed += r["balance"]
+    rows.sort(key=lambda r: (-r["balance"], r["name"].lower()))
+    return {"items": rows, "count": len(rows), "total_payable": round(owed, 2)}
+
+
+@api_router.post("/suppliers")
+async def create_supplier(payload: SupplierIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    if await db.suppliers.find_one({"user_id": uid, "deleted_at": None, "name_lower": payload.name.lower()}):
+        raise HTTPException(status_code=400, detail="supplier_exists")
+    doc = {"id": new_id("sup"), "user_id": uid, "name": payload.name, "name_lower": payload.name.lower(),
+           "phone": payload.phone, "note": payload.note, "created_at": now_utc().isoformat(), "deleted_at": None}
+    await db.suppliers.insert_one(dict(doc))
+    await touch_active(uid)
+    doc.pop("_id", None); doc.pop("name_lower", None)
+    return {**doc, "purchases_total": 0, "paid_total": 0, "balance": 0}
+
+
+@api_router.put("/suppliers/{supplier_id}")
+async def update_supplier(supplier_id: str, payload: SupplierIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    existing = await get_supplier_or_404(uid, supplier_id)
+    upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note}
+    await db.suppliers.update_one({"id": supplier_id, "user_id": uid}, {"$set": upd})
+    upd.pop("name_lower")
+    return {**existing, **upd}
+
+
+@api_router.delete("/suppliers/{supplier_id}")
+async def delete_supplier(supplier_id: str, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    await get_supplier_or_404(uid, supplier_id)
+    t = (await supplier_totals(uid)).get(supplier_id, {"purchases": 0.0, "paid": 0.0})
+    if abs(t["purchases"] - t["paid"]) > 0.004:
+        raise HTTPException(status_code=400, detail="supplier_has_balance")
+    await db.suppliers.update_one({"id": supplier_id, "user_id": uid}, {"$set": {"deleted_at": now_utc().isoformat()}})
+    return {"ok": True}
+
+
+@api_router.get("/suppliers/{supplier_id}/ledger")
+async def supplier_ledger(supplier_id: str, user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    sup = await get_supplier_or_404(uid, supplier_id)
+    rows = await db.supplier_entries.find({"user_id": uid, "deleted_at": None, "supplier_id": supplier_id},
+                                          {"_id": 0}).to_list(100000)
+    rows.sort(key=lambda e: (e["date"], e.get("created_at", "")))
+    running, purchases, paid = 0.0, 0.0, 0.0
+    for e in rows:
+        if e["type"] == "purchase":
+            running += e["amount"]; purchases += e["amount"]
+        else:
+            running -= e["amount"]; paid += e["amount"]
+        e["running_balance"] = round(running, 2)
+    rows.reverse()
+    return {"supplier": sup, "balance": round(purchases - paid, 2), "purchases_total": round(purchases, 2),
+            "paid_total": round(paid, 2), "entries": rows}
+
+
+@api_router.post("/suppliers/{supplier_id}/entries")
+async def add_supplier_entry(supplier_id: str, payload: SupplierEntryIn, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    sup = await get_supplier_or_404(uid, supplier_id)
+    t = (await supplier_totals(uid)).get(supplier_id, {"purchases": 0.0, "paid": 0.0})
+    balance = t["purchases"] - t["paid"]
+    if payload.type == "payment" and payload.amount > balance + 0.004:
+        raise HTTPException(status_code=400, detail="exceeds_balance")
+    ts = now_utc().isoformat()
+    doc = {"id": new_id("sent"), "user_id": uid, "supplier_id": supplier_id, "supplier_name": sup["name"],
+           "type": payload.type, "date": payload.date, "amount": payload.amount,
+           "payment_mode": payload.payment_mode if payload.type == "payment" else None,
+           "note": payload.note, "expense_id": None, "created_at": ts, "deleted_at": None}
+    if payload.type == "purchase":
+        # a purchase on credit is an expense today (so profit is right); cash only moves when you pay
+        exp_id = new_id("exp")
+        await db.expenses.insert_one({"id": exp_id, "user_id": uid, "date": payload.date, "amount": payload.amount,
+                                      "category": "Purchase of goods", "payment_mode": "credit",
+                                      "note": f"Supplier: {sup['name']}", "supplier_entry": doc["id"],
+                                      "created_at": ts, "deleted_at": None})
+        doc["expense_id"] = exp_id
+    await db.supplier_entries.insert_one(dict(doc))
+    await touch_active(uid)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.delete("/supplier-entries/{entry_id}")
+async def delete_supplier_entry(entry_id: str, user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    e = await db.supplier_entries.find_one({"id": entry_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not e:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    if e["type"] == "purchase":
+        t = (await supplier_totals(uid)).get(e["supplier_id"], {"purchases": 0.0, "paid": 0.0})
+        if t["purchases"] - e["amount"] < t["paid"] - 0.004:
+            raise HTTPException(status_code=400, detail="payments_exceed_purchases")
+    ts = now_utc().isoformat()
+    await db.supplier_entries.update_one({"id": entry_id, "user_id": uid}, {"$set": {"deleted_at": ts}})
+    if e.get("expense_id"):
+        await db.expenses.update_one({"id": e["expense_id"], "user_id": uid}, {"$set": {"deleted_at": ts}})
+    return {"ok": True}
+
+
+# ---- cash flow ----
+async def cashflow_data(uid: str, start: str, end: str) -> dict:
+    q = {"user_id": uid, "deleted_at": None, "date": {"$gte": start, "$lte": end}}
+    sales = await db.sales.find({**q, "payment_mode": {"$ne": "credit"}}, {"_id": 0}).to_list(100000)
+    recv = await db.customer_payments.find(q, {"_id": 0}).to_list(100000)
+    exps = await db.expenses.find({**q, "payment_mode": {"$ne": "credit"}}, {"_id": 0}).to_list(100000)
+    spay = await db.supplier_entries.find({**q, "type": "payment"}, {"_id": 0}).to_list(100000)
+    money_in = {m: 0.0 for m in MODES}
+    money_out = {m: 0.0 for m in MODES}
+    lines = {"sales": 0.0, "udhaar_received": 0.0, "expenses": 0.0, "supplier_payments": 0.0}
+    series: dict = {}
+
+    def add(day, kind, amt):
+        series.setdefault(day, {"in": 0.0, "out": 0.0})[kind] += amt
+
+    for r in sales:
+        money_in[r["payment_mode"]] = money_in.get(r["payment_mode"], 0.0) + r["amount"]; lines["sales"] += r["amount"]; add(r["date"], "in", r["amount"])
+    for r in recv:
+        money_in[r["payment_mode"]] = money_in.get(r["payment_mode"], 0.0) + r["amount"]; lines["udhaar_received"] += r["amount"]; add(r["date"], "in", r["amount"])
+    for r in exps:
+        money_out[r["payment_mode"]] = money_out.get(r["payment_mode"], 0.0) + r["amount"]; lines["expenses"] += r["amount"]; add(r["date"], "out", r["amount"])
+    for r in spay:
+        money_out[r["payment_mode"]] = money_out.get(r["payment_mode"], 0.0) + r["amount"]; lines["supplier_payments"] += r["amount"]; add(r["date"], "out", r["amount"])
+    total_in, total_out = sum(money_in.values()), sum(money_out.values())
+    return {
+        "start": start, "end": end,
+        "in_by_mode": {k: round(v, 2) for k, v in money_in.items()},
+        "out_by_mode": {k: round(v, 2) for k, v in money_out.items()},
+        "net_by_mode": {m: round(money_in.get(m, 0) - money_out.get(m, 0), 2) for m in MODES},
+        "lines": {k: round(v, 2) for k, v in lines.items()},
+        "total_in": round(total_in, 2), "total_out": round(total_out, 2), "net": round(total_in - total_out, 2),
+        "series": [{"date": d, "in": round(v["in"], 2), "out": round(v["out"], 2)} for d, v in sorted(series.items())],
+    }
+
+
+@api_router.get("/cashflow")
+async def cashflow(user: dict = Depends(require_customer), filter: str = Query("month"),
+                   frm: Optional[str] = Query(None, alias="from"), to: Optional[str] = Query(None)):
+    start, end = resolve_range(filter, frm, to)
+    return await cashflow_data(user["user_id"], start, end)
+
+
+# ---- monthly report ----
+MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def month_bounds(month: str):
+    if not MONTH_RE.match(month or ""):
+        raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
+    y, m = int(month[:4]), int(month[5:])
+    return f"{month}-01", f"{month}-{calendar.monthrange(y, m)[1]:02d}"
+
+
+async def build_monthly(uid: str, month: str) -> dict:
+    start, end = month_bounds(month)
+    today = now_utc().date().isoformat()
+    as_of = end if end < today else today
+    q = {"user_id": uid, "deleted_at": None, "date": {"$gte": start, "$lte": end}}
+    sales = await db.sales.find(q, {"_id": 0}).to_list(100000)
+    expenses = await db.expenses.find(q, {"_id": 0}).to_list(100000)
+    recv = await db.customer_payments.find(q, {"_id": 0}).to_list(100000)
+    bills = await db.bills.find(q, {"_id": 0}).to_list(100000)
+    total_sales = round(sum(r["amount"] for r in sales), 2)
+    total_exp = round(sum(r["amount"] for r in expenses), 2)
+    net = round(total_sales - total_exp, 2)
+    by_mode = {m: 0.0 for m in MODES + ["credit"]}
+    for r in sales:
+        by_mode[r["payment_mode"]] = by_mode.get(r["payment_mode"], 0.0) + r["amount"]
+    cats: dict = {}
+    for r in expenses:
+        cats[r["category"]] = cats.get(r["category"], 0.0) + r["amount"]
+
+    # udhaar as it stood at the end of the month
+    aging = await udhaar_aging(uid, as_of)
+    names = {c["id"]: c for c in await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)}
+    top = sorted(aging.items(), key=lambda kv: -kv[1]["balance"])[:10]
+    buckets = {"d0_30": 0.0, "d31_60": 0.0, "d61_90": 0.0, "d90_plus": 0.0}
+    for v in aging.values():
+        for k in buckets:
+            buckets[k] += v["buckets"][k]
+    udhaar = {
+        "credit_given": round(sum(r["amount"] for r in sales if r["payment_mode"] == "credit"), 2),
+        "received": round(sum(r["amount"] for r in recv), 2),
+        "pending_at_month_end": round(sum(v["balance"] for v in aging.values()), 2),
+        "customers_owing": len(aging),
+        "as_of": as_of,
+        "buckets": {k: round(v, 2) for k, v in buckets.items()},
+        "top_owing": [{"customer_id": cid, "name": (names.get(cid) or {}).get("name", "?"),
+                       "phone": (names.get(cid) or {}).get("phone"), "balance": v["balance"],
+                       "oldest_days": v["oldest_days"]} for cid, v in top],
+    }
+
+    # suppliers
+    sup_rows = await db.supplier_entries.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)
+    payable_end = sum((e["amount"] if e["type"] == "purchase" else -e["amount"]) for e in sup_rows if e["date"] <= as_of)
+    payables = {
+        "pending_at_month_end": round(max(payable_end, 0), 2),
+        "purchases_in_month": round(sum(e["amount"] for e in sup_rows if e["type"] == "purchase" and start <= e["date"] <= end), 2),
+        "paid_in_month": round(sum(e["amount"] for e in sup_rows if e["type"] == "payment" and start <= e["date"] <= end), 2),
+    }
+
+    # stock now
+    prods = await db.products.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)
+    alerts = await product_alerts_for(uid)
+    stock = {
+        "items": len(prods),
+        "value_at_cost": round(sum(max(p.get("quantity", 0), 0) * p.get("purchase_price", 0) for p in prods), 2),
+        "value_at_selling": round(sum(max(p.get("quantity", 0), 0) * p.get("selling_price", 0) for p in prods), 2),
+        "low_stock": len(alerts["low_stock"]), "expired": len(alerts["expired"]),
+    }
+
+    # top products (quick sales + bill lines)
+    agg: dict = {}
+    for r in sales:
+        if r.get("product_name") and not r.get("bill_id"):
+            a = agg.setdefault(r["product_name"], {"name": r["product_name"], "quantity": 0.0, "amount": 0.0})
+            a["quantity"] += r.get("quantity") or 0; a["amount"] += r["amount"]
+    for b in bills:
+        for it in b.get("items", []):
+            a = agg.setdefault(it["name"], {"name": it["name"], "quantity": 0.0, "amount": 0.0})
+            a["quantity"] += it["quantity"]; a["amount"] += it["amount"]
+    top_products = sorted(({**v, "quantity": round(v["quantity"], 3), "amount": round(v["amount"], 2)} for v in agg.values()),
+                          key=lambda x: -x["amount"])[:5]
+
+    return {
+        "month": month, "start": start, "end": end,
+        "sales": {"total": total_sales, "count": len(sales), "bills": len(bills),
+                  "by_mode": {k: round(v, 2) for k, v in by_mode.items()}},
+        "expenses": {"total": total_exp, "by_category": [{"category": k, "amount": round(v, 2)}
+                     for k, v in sorted(cats.items(), key=lambda x: -x[1])]},
+        "profit": {"net": net, "margin": round(net / total_sales * 100, 1) if total_sales > 0 else 0.0},
+        "udhaar": udhaar, "payables": payables, "stock": stock, "top_products": top_products,
+        "cash_flow": await cashflow_data(uid, start, end),
+    }
+
+
+@api_router.get("/reports/monthly")
+async def monthly_report(month: str = Query(...), user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    month_bounds(month)
+    closed = await db.month_closes.find_one({"user_id": uid, "month": month}, {"_id": 0})
+    if closed:
+        return {**closed["snapshot"], "closed": True, "closed_at": closed["closed_at"]}
+    return {**(await build_monthly(uid, month)), "closed": False, "closed_at": None}
+
+
+@api_router.post("/reports/monthly/close")
+async def close_month(month: str = Query(...), user: dict = Depends(require_customer_edit)):
+    uid = user["user_id"]
+    month_bounds(month)
+    snap = await build_monthly(uid, month)
+    ts = now_utc().isoformat()
+    await db.month_closes.update_one({"user_id": uid, "month": month},
+                                     {"$set": {"snapshot": snap, "closed_at": ts}}, upsert=True)
+    return {**snap, "closed": True, "closed_at": ts}
+
+
+@api_router.delete("/reports/monthly/close")
+async def reopen_month(month: str = Query(...), user: dict = Depends(require_customer_edit)):
+    month_bounds(month)
+    await db.month_closes.delete_one({"user_id": user["user_id"], "month": month})
+    return {"ok": True}
+
+
+# ---- Excel export (hand-built .xlsx, no extra Python package needed) ----
+def _col(n: int) -> str:
+    s = ""
+    n += 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def make_xlsx(sheets: list) -> bytes:
+    """sheets = [(name, rows)]; a row is a list of str/number. Row 0 of each sheet is shown in bold."""
+    def cell(ref, v, bold):
+        st = ' s="1"' if bold else ""
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return f'<c r="{ref}"{st}><v>{v}</v></c>'
+        return f'<c r="{ref}"{st} t="inlineStr"><is><t xml:space="preserve">{xml_escape(str(v if v is not None else ""))}</t></is></c>'
+
+    bad_chars = re.compile(r"[\\/*?:\[\]]")
+    sheet_names = [xml_escape(bad_chars.sub("", n))[:31] for n, _ in sheets]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            + "".join(f'<Override PartName="/xl/worksheets/sheet{i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(len(sheets)))
+            + "</Types>")
+        z.writestr("_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+            + "".join(f'<sheet name="{sheet_names[i]}" sheetId="{i+1}" r:id="rId{i+1}"/>' for i in range(len(sheets)))
+            + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + "".join(f'<Relationship Id="rId{i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i+1}.xml"/>' for i in range(len(sheets)))
+            + f'<Relationship Id="rId{len(sheets)+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>')
+        z.writestr("xl/styles.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+            '</styleSheet>')
+        for i, (_, rows) in enumerate(sheets):
+            body = ""
+            for r, row in enumerate(rows):
+                body += f'<row r="{r+1}">' + "".join(cell(f"{_col(c)}{r+1}", v, r == 0) for c, v in enumerate(row)) + "</row>"
+            z.writestr(f"xl/worksheets/sheet{i+1}.xml",
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<cols><col min="1" max="1" width="30" customWidth="1"/><col min="2" max="6" width="18" customWidth="1"/></cols>'
+                f"<sheetData>{body}</sheetData></worksheet>")
+    return buf.getvalue()
+
+
+@api_router.get("/reports/monthly/export")
+async def monthly_export(month: str = Query(...), user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    month_bounds(month)
+    closed = await db.month_closes.find_one({"user_id": uid, "month": month}, {"_id": 0})
+    r = closed["snapshot"] if closed else await build_monthly(uid, month)
+    biz = await get_business(user) or {}
+    sales, exp, ud, pay, st, cf = r["sales"], r["expenses"], r["udhaar"], r["payables"], r["stock"], r["cash_flow"]
+    summary = [["BizKhata monthly report", biz.get("name") or ""], ["Month", month],
+               ["Total sales", sales["total"]], ["Bills made", sales["bills"]],
+               ["Cash sales", sales["by_mode"]["cash"]], ["UPI sales", sales["by_mode"]["upi"]],
+               ["Card sales", sales["by_mode"]["card"]], ["Credit (udhaar) sales", sales["by_mode"]["credit"]],
+               ["Total expenses", exp["total"]], ["Net profit", r["profit"]["net"]], ["Profit margin %", r["profit"]["margin"]],
+               ["Udhaar given", ud["credit_given"]], ["Udhaar received", ud["received"]],
+               ["Udhaar pending at month end", ud["pending_at_month_end"]],
+               ["Payable to suppliers at month end", pay["pending_at_month_end"]],
+               ["Money in", cf["total_in"]], ["Money out", cf["total_out"]], ["Net cash flow", cf["net"]],
+               ["Stock value (cost)", st["value_at_cost"]], ["Stock value (selling)", st["value_at_selling"]]]
+    sheets = [
+        ("Summary", summary),
+        ("Expenses", [["Category", "Amount"]] + [[c["category"], c["amount"]] for c in exp["by_category"]]),
+        ("Udhaar pending", [["Customer", "Phone", "Pending", "Oldest days"]] +
+            [[c["name"], c.get("phone") or "", c["balance"], c["oldest_days"]] for c in ud["top_owing"]]),
+        ("Top products", [["Product", "Quantity", "Amount"]] + [[p["name"], p["quantity"], p["amount"]] for p in r["top_products"]]),
+        ("Cash flow", [["Date", "Money in", "Money out"]] + [[d["date"], d["in"], d["out"]] for d in cf["series"]]),
+    ]
+    data = make_xlsx(sheets)
+    return {"filename": f"BizKhata-{month}.xlsx", "content_base64": base64.b64encode(data).decode("ascii")}
+
+
+# ---- alerts ----
+@api_router.get("/alerts")
+async def alerts(user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    stock = await product_alerts_for(uid)
+    days = await udhaar_overdue_days(uid)
+    aging = await udhaar_aging(uid)
+    custs = {c["id"]: c for c in await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)}
+    today = now_utc().date().isoformat()
+    overdue, reminders = [], []
+    for cid, v in aging.items():
+        c = custs.get(cid)
+        if not c:
+            continue
+        row = {"customer_id": cid, "name": c["name"], "phone": c.get("phone"), "balance": v["balance"],
+               "oldest_days": v["oldest_days"], "remind_on": c.get("remind_on")}
+        if v["oldest_days"] is not None and v["oldest_days"] >= days:
+            overdue.append(row)
+        if c.get("remind_on") and c["remind_on"] <= today:
+            reminders.append(row)
+    overdue.sort(key=lambda r: -(r["oldest_days"] or 0))
+    sup = await supplier_totals(uid)
+    payable = round(sum(max(t["purchases"] - t["paid"], 0) for t in sup.values()), 2)
+    slim = lambda rows: [{"id": p["id"], "name": p["name"], "quantity": p.get("quantity", 0), "unit": p.get("unit"),
+                          "low_stock_level": p.get("low_stock_level", 0), "expiry_date": p.get("expiry_date")} for p in rows]
+    out = {"low_stock": slim(stock["low_stock"]), "expiring": slim(stock["expiring"]), "expired": slim(stock["expired"]),
+           "udhaar_overdue": overdue, "reminders_due": reminders, "overdue_days": days, "supplier_payable": payable}
+    out["count"] = len(out["low_stock"]) + len(out["expiring"]) + len(out["expired"]) + len(overdue) + len(
+        [r for r in reminders if r["customer_id"] not in {o["customer_id"] for o in overdue}])
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import { useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
@@ -40,6 +41,18 @@ export default function Home() {
     queryFn: () => api<Dashboard>("/dashboard"),
   });
 
+  const { data: alertsData, refetch: refetchAlerts } = useQuery<{ count: number }>({
+    queryKey: ["alerts"],
+    queryFn: () => api<{ count: number }>("/alerts"),
+  });
+  const bellCount = alertsData?.count ?? 0;
+  // refresh the bell whenever the Home tab comes back into view
+  useFocusEffect(
+    useCallback(() => {
+      refetchAlerts();
+    }, [refetchAlerts]),
+  );
+
   const canEdit = profile?.can_edit !== false;
   const trial = profile?.trial;
 
@@ -67,6 +80,12 @@ export default function Home() {
           </AppText>
         </View>
         <LanguageToggle />
+        <Pressable onPress={() => router.push("/alerts")} testID="home-bell" hitSlop={8} style={styles.settingsBtn}>
+          <Icon name={bellCount > 0 ? "notifications" : "notifications-outline"} size={24} color={bellCount > 0 ? colors.error : colors.onSurface} />
+          {bellCount > 0 ? (
+            <View style={styles.bellBadge}><AppText style={styles.bellBadgeText}>{bellCount > 9 ? "9+" : bellCount}</AppText></View>
+          ) : null}
+        </Pressable>
         <Pressable onPress={() => router.push("/settings")} testID="home-settings" hitSlop={8} style={styles.settingsBtn}>
           <Icon name="settings-outline" size={24} color={colors.onSurface} />
         </Pressable>
@@ -292,6 +311,8 @@ const useStyles = makeStyles((colors) => ({
     padding: spacing.lg,
     ...shadow1,
   },
+  bellBadge: { position: "absolute", top: -2, right: -2, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: colors.error, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+  bellBadgeText: { color: colors.onError, fontSize: 11, fontWeight: "800" },
   udhaarStrip: {
     flexDirection: "row",
     alignItems: "center",

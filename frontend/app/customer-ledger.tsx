@@ -12,6 +12,7 @@ import { ScreenHeader } from "@/src/components/ui/header";
 import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useProfile } from "@/src/hooks/useProfile";
+import { whatsappLink } from "@/src/utils/whatsapp";
 import { useI18n } from "@/src/i18n";
 import { formatDate, formatMoney } from "@/src/utils/format";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
@@ -30,6 +31,7 @@ type Entry = {
 type Ledger = {
   customer: { id: string; name: string; phone?: string | null; note?: string | null };
   balance: number;
+  oldest_days?: number | null;
   credit_total: number;
   paid_total: number;
   entries: Entry[];
@@ -117,6 +119,17 @@ export default function CustomerLedger() {
                 <Button label={t("bill.new")} icon="receipt-outline" variant="secondary" onPress={() => router.push(`/bill-form?customer_id=${id}`)} style={{ flex: 1 }} testID="ledger-new-bill" />
               ) : null}
             </View>
+            {owes && data?.oldest_days != null ? <AppText style={{ color: colors.error, fontWeight: "700" }}>{t("alerts.pending_since", { n: data.oldest_days })}</AppText> : null}
+            {owes && data?.customer.phone ? (
+              <Button
+                label={t("alerts.remind_wa")}
+                icon="logo-whatsapp"
+                variant="secondary"
+                small
+                onPress={() => Linking.openURL(whatsappLink(data.customer.phone, t("alerts.wa_msg", { name: data.customer.name, shop: profile?.business?.name ?? "", amount: formatMoney(bal) })))}
+                testID="ledger-whatsapp"
+              />
+            ) : null}
             {data?.customer.phone ? (
               <Button label={`${t("udhaar.call")} ${data.customer.phone}`} icon="call-outline" variant="ghost" small onPress={() => Linking.openURL(`tel:${data.customer.phone}`)} testID="ledger-call" />
             ) : null}

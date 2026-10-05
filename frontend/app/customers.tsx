@@ -79,7 +79,9 @@ export default function Customers() {
               </View>
               <View style={{ flex: 1 }}>
                 <AppText style={styles.name} numberOfLines={1}>{item.name}</AppText>
-                {item.phone ? <AppText style={styles.sub} numberOfLines={1}>{item.phone}</AppText> : null}
+                {owes && (item as any).oldest_days != null ? (
+                  <AppText style={styles.sub} numberOfLines={1}>{t("alerts.pending_since", { n: (item as any).oldest_days })}</AppText>
+                ) : item.phone ? <AppText style={styles.sub} numberOfLines={1}>{item.phone}</AppText> : null}
               </View>
               <View style={{ alignItems: "flex-end" }}>
                 <AppText style={[styles.amount, { color }]}>{owes || adv ? formatMoney(Math.abs(item.balance)) : "₹0"}</AppText>

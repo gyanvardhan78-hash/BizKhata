@@ -1,11 +1,13 @@
 import "@/src/polyfill-platform";
 import { useState } from "react";
-import { ScrollView, View, useWindowDimensions } from "react-native";
+import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { useRouter } from "expo-router";
 import { LineChart, PieChart } from "react-native-gifted-charts";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
+import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { DateFilterBar } from "@/src/components/date-filter";
 import { EmptyState } from "@/src/components/ui/empty";
@@ -24,6 +26,7 @@ export default function Reports() {
   const { colors } = useTheme();
   const { t } = useI18n();
   const { width } = useWindowDimensions();
+  const router = useRouter();
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
   const chartWidth = Math.min(width, 640) - spacing.lg * 2 - spacing.lg * 2;
 
@@ -72,6 +75,23 @@ export default function Reports() {
         contentContainerStyle={[styles.scroll, { paddingBottom: bottomChrome + spacing.xl }]}
         showsVerticalScrollIndicator={false}
       >
+        {/* Shortcuts */}
+        {[
+          { icon: "calendar-outline", title: t("mr.tab_card"), sub: t("mr.tab_card_sub"), to: "/monthly-report", id: "reports-link-monthly" },
+          { icon: "swap-vertical-outline", title: t("mr.cash_card"), sub: t("mr.cash_card_sub"), to: "/cashflow", id: "reports-link-cashflow" },
+          { icon: "storefront-outline", title: t("mr.suppliers_card"), sub: t("mr.suppliers_card_sub"), to: "/suppliers", id: "reports-link-suppliers" },
+          { icon: "notifications-outline", title: t("mr.alerts_card"), sub: t("mr.alerts_card_sub"), to: "/alerts", id: "reports-link-alerts" },
+        ].map((c) => (
+          <Pressable key={c.id} style={styles.linkCard} onPress={() => router.push(c.to as any)} testID={c.id}>
+            <View style={styles.linkIcon}><Icon name={c.icon as any} size={22} color={colors.brandPrimary} /></View>
+            <View style={{ flex: 1 }}>
+              <AppText style={styles.linkTitle}>{c.title}</AppText>
+              <AppText style={styles.linkSub}>{c.sub}</AppText>
+            </View>
+            <Icon name="chevron-forward" size={18} color={colors.muted} />
+          </Pressable>
+        ))}
+
         {/* Net profit hero */}
         <View style={[styles.netCard, { borderColor: netColor }]} testID="reports-net-card">
           <AppText style={styles.netLabel}>{t("reports.net_profit")}</AppText>
@@ -164,6 +184,10 @@ export default function Reports() {
 const useStyles = makeStyles((colors) => ({
   root: { flex: 1, backgroundColor: colors.surface },
   scroll: { padding: spacing.lg, gap: spacing.lg },
+  linkCard: { flexDirection: "row", alignItems: "center", gap: spacing.md, backgroundColor: colors.surfaceSecondary, borderRadius: radius.md, padding: spacing.lg, ...shadow1 },
+  linkIcon: { width: 40, height: 40, borderRadius: radius.pill, backgroundColor: colors.brandSecondary, alignItems: "center", justifyContent: "center" },
+  linkTitle: { fontSize: 16, fontWeight: "800", color: colors.onSurface },
+  linkSub: { fontSize: 12, color: colors.muted, marginTop: 2 },
   netCard: {
     backgroundColor: colors.surfaceSecondary,
     borderRadius: radius.lg,

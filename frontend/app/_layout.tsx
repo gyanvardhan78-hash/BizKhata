@@ -76,6 +76,7 @@ function RootNavigator() {
       <Stack.Screen name="bill-form" options={{ presentation: "modal" }} />
       <Stack.Screen name="customer-form" options={{ presentation: "modal" }} />
       <Stack.Screen name="payment-form" options={{ presentation: "modal" }} />
+      <Stack.Screen name="supplier-entry" options={{ presentation: "modal" }} />
     </Stack>
   );
 }

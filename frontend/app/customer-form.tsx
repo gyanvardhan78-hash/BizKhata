@@ -32,6 +32,7 @@ export default function CustomerForm() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
+  const [remindOn, setRemindOn] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -41,6 +42,7 @@ export default function CustomerForm() {
       setName(existing.name);
       setPhone(existing.phone ?? "");
       setNote(existing.note ?? "");
+      setRemindOn((existing as any).remind_on ?? "");
       setLoaded(true);
     }
   }, [existing, loaded]);
@@ -50,6 +52,7 @@ export default function CustomerForm() {
     if (d.includes("customer_exists")) toast.show(t("udhaar.exists"), "error");
     else if (d.includes("customer_has_balance")) toast.show(t("udhaar.has_balance"), "error");
     else if (d.includes("trial_ended")) toast.show(t("toast.trial_ended_edit"), "error");
+    else if (d.includes("Reminder date")) toast.show(t("alerts.remind_help"), "error");
     else toast.show(`${t("toast.error")}${d ? " (" + d + ")" : ""}`, "error");
   };
   const refresh = () => {
@@ -57,11 +60,12 @@ export default function CustomerForm() {
     qc.invalidateQueries({ queryKey: ["ledger"] });
     qc.invalidateQueries({ queryKey: ["dashboard"] });
     qc.invalidateQueries({ queryKey: ["sales"] });
+    qc.invalidateQueries({ queryKey: ["alerts"] });
   };
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { name: name.trim(), phone: phone.trim() || null, note: note.trim() || null };
+      const body = { name: name.trim(), phone: phone.trim() || null, note: note.trim() || null, remind_on: remindOn.trim() || null };
       return isEdit ? api(`/customers/${id}`, { method: "PUT", body }) : api("/customers", { method: "POST", body });
     },
     onSuccess: () => {
@@ -101,6 +105,10 @@ export default function CustomerForm() {
         <Input label={t("udhaar.name")} value={name} onChangeText={setName} error={error} testID="customer-name" />
         <Input label={`${t("udhaar.phone")} (${t("common.optional")})`} value={phone} onChangeText={setPhone} keyboardType="phone-pad" testID="customer-phone" />
         <Input label={`${t("udhaar.note")} (${t("common.optional")})`} value={note} onChangeText={setNote} testID="customer-note" />
+        <View style={{ gap: spacing.sm }}>
+          <Input label={`${t("alerts.remind_on")} (${t("common.optional")})`} value={remindOn} onChangeText={setRemindOn} placeholder="YYYY-MM-DD" testID="customer-remind" />
+          <AppText style={{ fontSize: 12, opacity: 0.7 }}>{t("alerts.remind_help")}</AppText>
+        </View>
         {isEdit ? (
           confirmDel ? (
             <View style={styles.confirmBox}>
