@@ -474,5 +474,43 @@
     "remind_help": "Optional. You will see this customer in Alerts on that date.",
     "wa_msg": "Hello {name}, a friendly reminder from {shop}: your pending amount is {amount}. Please pay when convenient. Thank you!",
     "bell": "Alerts"
+  },
+  "scan": {
+    "title": "Scan barcode",
+    "scan": "Scan",
+    "point": "Point the camera at the barcode",
+    "added": "{name} added",
+    "not_found": "No product with this barcode",
+    "add_product": "Add this product",
+    "done": "Done",
+    "manual": "Type the barcode",
+    "manual_add": "Add",
+    "need_permission": "Camera permission is needed to scan.",
+    "allow": "Allow camera",
+    "barcode": "Barcode",
+    "barcode_help": "Optional. Scan or type the number printed under the barcode.",
+    "exists": "Another product already has this barcode.",
+    "scanned_n": "{n} items scanned",
+    "fill_scan": "Scan to fill",
+    "tap_to_continue": "Keep scanning the next item"
+  },
+  "reminder": {
+    "title": "Daily reminder",
+    "enable": "Remind me every day",
+    "time": "Reminder time",
+    "help": "A notification at this time with your pending udhaar and low stock. The text is refreshed whenever you open BizKhata.",
+    "denied": "Notifications are blocked. Allow them in your phone settings.",
+    "on_saved": "Daily reminder is on",
+    "off_saved": "Daily reminder is off",
+    "notif_title": "BizKhata reminder",
+    "notif_body_both": "{c} customers overdue ({amount}), {s} items low on stock",
+    "notif_body_udhaar": "{c} customers overdue ({amount})",
+    "notif_body_stock": "{s} items low on stock or expiring",
+    "notif_body_none": "Record today's sales and check your udhaar.",
+    "t_8": "8 AM",
+    "t_9": "9 AM",
+    "t_12": "12 PM",
+    "t_18": "6 PM",
+    "t_21": "9 PM"
   }
 }

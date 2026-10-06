@@ -415,6 +415,7 @@ class ProductIn(BaseModel):
     low_stock_level: float = 0
     batch_number: Optional[str] = None
     expiry_date: Optional[str] = None
+    barcode: Optional[str] = None
 
     @field_validator("name")
     @classmethod
@@ -422,6 +423,16 @@ class ProductIn(BaseModel):
         if not v or not v.strip():
             raise ValueError("Product name required")
         return v.strip()
+
+    @field_validator("barcode")
+    @classmethod
+    def barcode_clean(cls, v):
+        v = (v or "").strip()
+        if not v:
+            return None
+        if len(v) > 64 or any(ch.isspace() for ch in v):
+            raise ValueError("Barcode must be under 64 characters with no spaces")
+        return v
 
     @field_validator("purchase_price", "selling_price", "quantity", "low_stock_level")
     @classmethod
@@ -866,11 +877,19 @@ async def list_products(user: dict = Depends(require_customer), search: Optional
     rows = await db.products.find(q, {"_id": 0}).to_list(10000)
     if search:
         s = search.lower()
-        rows = [r for r in rows if s in r.get("name", "").lower()]
+        rows = [r for r in rows if s in r.get("name", "").lower() or s in (r.get("barcode") or "").lower()]
     rows.sort(key=lambda x: x.get("name", "").lower())
     plan = (await get_business(user)).get("plan", "trial")
     limit = PLANS.get(plan, PLANS["trial"])["max_products"]
     return {"items": rows, "count": len(rows), "limit": limit}
+
+
+@api_router.get("/products/by-barcode/{code}")
+async def product_by_barcode(code: str, user: dict = Depends(require_customer)):
+    row = await db.products.find_one({"user_id": user["user_id"], "deleted_at": None, "barcode": code.strip()}, {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return row
 
 
 @api_router.get("/products/alerts")
@@ -887,6 +906,9 @@ async def create_product(payload: ProductIn, user: dict = Depends(require_custom
     count = await db.products.count_documents({"user_id": uid, "deleted_at": None})
     if count >= limit:
         raise HTTPException(status_code=403, detail=f"product_limit:{limit}")
+    if payload.barcode and await db.products.find_one(
+            {"user_id": uid, "deleted_at": None, "barcode": payload.barcode}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=400, detail="barcode_exists")
     doc = {"id": new_id("prod"), "user_id": uid, **payload.model_dump(),
            "created_at": now_utc().isoformat(), "deleted_at": None}
     await db.products.insert_one(dict(doc))
@@ -900,6 +922,9 @@ async def update_product(product_id: str, payload: ProductIn, user: dict = Depen
     existing = await db.products.find_one({"id": product_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Product not found")
+    if payload.barcode and await db.products.find_one(
+            {"user_id": uid, "deleted_at": None, "barcode": payload.barcode, "id": {"$ne": product_id}}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=400, detail="barcode_exists")
     await db.products.update_one({"id": product_id, "user_id": uid}, {"$set": payload.model_dump()})
     return {**existing, **payload.model_dump()}
 
@@ -982,9 +1007,9 @@ async def export_data(kind: str = Query("sales"), user: dict = Depends(require_c
         rows = await db.products.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)
         data = [[r["name"], r["unit"], r.get("purchase_price", 0), r.get("selling_price", 0),
                  r.get("quantity", 0), r.get("low_stock_level", 0),
-                 r.get("batch_number") or "", r.get("expiry_date") or ""] for r in rows]
+                 r.get("batch_number") or "", r.get("expiry_date") or "", r.get("barcode") or ""] for r in rows]
         return rows_to_csv(["Name", "Unit", "PurchasePrice", "SellingPrice", "Quantity",
-                            "LowStockLevel", "Batch", "Expiry"], data)
+                            "LowStockLevel", "Batch", "Expiry", "Barcode"], data)
     if kind == "customers":
         rows = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(100000)
         totals = await customer_totals(uid)

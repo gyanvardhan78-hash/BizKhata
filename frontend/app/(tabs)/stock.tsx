@@ -82,7 +82,7 @@ export default function Stock() {
         </View>
         {data ? (
           <AppText style={styles.count}>
-            {data.count}/{data.limit} · b6
+            {data.count}/{data.limit} · b7
           </AppText>
         ) : null}
       </View>

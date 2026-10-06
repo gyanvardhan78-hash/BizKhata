@@ -1,8 +1,9 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
+import { syncDailyReminder } from "@/src/utils/reminders";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
@@ -41,10 +42,13 @@ export default function Home() {
     queryFn: () => api<Dashboard>("/dashboard"),
   });
 
-  const { data: alertsData, refetch: refetchAlerts } = useQuery<{ count: number }>({
+  const { data: alertsData, refetch: refetchAlerts } = useQuery<any>({
     queryKey: ["alerts"],
-    queryFn: () => api<{ count: number }>("/alerts"),
+    queryFn: () => api<any>("/alerts"),
   });
+  useEffect(() => {
+    if (alertsData) syncDailyReminder(alertsData, t);
+  }, [alertsData, t]);
   const bellCount = alertsData?.count ?? 0;
   // refresh the bell whenever the Home tab comes back into view
   useFocusEffect(

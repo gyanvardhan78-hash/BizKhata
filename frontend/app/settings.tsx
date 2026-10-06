@@ -9,6 +9,7 @@ import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { Chips } from "@/src/components/ui/chips";
 import { Input } from "@/src/components/ui/input";
+import { REMINDER_HOURS, askNotificationPermission, loadReminderPrefs, refreshReminderFromServer, saveReminderPrefs } from "@/src/utils/reminders";
 import { Button } from "@/src/components/ui/button";
 import { useConfirm } from "@/src/components/ui/confirm";
 import { useToast } from "@/src/components/ui/toast";
@@ -52,6 +53,24 @@ export default function Settings() {
     },
   });
 
+  const [remEnabled, setRemEnabled] = useState(false);
+  const [remHour, setRemHour] = useState(9);
+  useEffect(() => {
+    loadReminderPrefs().then((p) => { setRemEnabled(p.enabled); setRemHour(p.hour); });
+  }, []);
+  const applyReminder = async (enabled: boolean, hour: number) => {
+    if (enabled && !(await askNotificationPermission())) {
+      toast.show(t("reminder.denied"), "error");
+      setRemEnabled(false);
+      await saveReminderPrefs({ enabled: false, hour });
+      return;
+    }
+    setRemEnabled(enabled);
+    setRemHour(hour);
+    await saveReminderPrefs({ enabled, hour });
+    await refreshReminderFromServer(t);
+    toast.show(t(enabled ? "reminder.on_saved" : "reminder.off_saved"));
+  };
   const [billPhone, setBillPhone] = useState("");
   const [billAddress, setBillAddress] = useState("");
   useEffect(() => {
@@ -169,6 +188,24 @@ export default function Settings() {
                   testIDPrefix="overdue-days"
                 />
               </View>
+            </Section>
+
+            {/* Daily reminder */}
+            <Section title={t("reminder.title")}>
+              <Row label={t("reminder.enable")} right={<Switch value={remEnabled} onValueChange={(v) => applyReminder(v, remHour)} testID="settings-reminder" />} />
+              {remEnabled ? (
+                <View style={styles.formBox}>
+                  <AppText style={styles.helpText}>{t("reminder.time")}</AppText>
+                  <Chips
+                    options={REMINDER_HOURS.map((h) => ({ value: String(h), label: t(`reminder.t_${h}`) }))}
+                    value={String(remHour)}
+                    onChange={(v) => applyReminder(true, parseInt(v, 10))}
+                    wrap
+                    testIDPrefix="reminder-hour"
+                  />
+                </View>
+              ) : null}
+              <View style={styles.helpRow}><AppText style={styles.helpText}>{t("reminder.help")}</AppText></View>
             </Section>
 
             {/* Bill details */}

@@ -13,13 +13,14 @@ import { Chips } from "@/src/components/ui/chips";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { useToast } from "@/src/components/ui/toast";
 import { CustomerPicker } from "@/src/components/customer-picker";
+import { BarcodeScannerModal, ScanResult } from "@/src/components/barcode-scanner";
 import { api } from "@/src/api/client";
 import { useI18n } from "@/src/i18n";
 import { PAYMENT_MODES } from "@/src/constants";
 import { formatMoney, todayISO } from "@/src/utils/format";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
 
-type Product = { id: string; name: string; unit: string; selling_price: number; quantity: number };
+type Product = { id: string; name: string; unit: string; selling_price: number; quantity: number; barcode?: string | null };
 type Item = { key: string; product_id: string | null; name: string; unit: string | null; quantity: string; price: string };
 
 let keyCounter = 0;
@@ -53,6 +54,8 @@ export default function BillForm() {
   const [date, setDate] = useState(todayISO());
   const [note, setNote] = useState("");
   const [picker, setPicker] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scannedCount, setScannedCount] = useState(0);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
 
@@ -77,6 +80,18 @@ export default function BillForm() {
   };
   const patch = (key: string, p: Partial<Item>) => setItems((prev) => prev.map((x) => (x.key === key ? { ...x, ...p } : x)));
   const remove = (key: string) => setItems((prev) => prev.filter((x) => x.key !== key));
+  const step = (key: string, delta: number) =>
+    setItems((prev) => prev.map((x) => (x.key === key ? { ...x, quantity: String(Math.max(1, Math.round((num(x.quantity) + delta) * 1000) / 1000)) } : x)));
+
+  // Called for every barcode the camera reads while the scanner is open.
+  const onScan = (code: string): ScanResult => {
+    const p = products.find((x) => (x.barcode ?? "") === code);
+    if (!p) return { ok: false, text: `${t("scan.not_found")}: ${code}`, code };
+    addProduct(p);
+    setScanOpen(true); // addProduct closes the stock picker only; keep the camera open
+    setScannedCount((n) => n + 1);
+    return { ok: true, text: t("scan.added", { name: p.name }) };
+  };
 
   const subtotal = items.reduce((sum, i) => sum + num(i.quantity) * num(i.price), 0);
   const disc = num(discount);
@@ -131,6 +146,14 @@ export default function BillForm() {
   return (
     <View style={styles.root}>
       <ScreenHeader title={t("bill.new")} showBack />
+      <BarcodeScannerModal
+        visible={scanOpen}
+        onClose={() => setScanOpen(false)}
+        onCode={onScan}
+        continuous
+        onUnknown={(code) => router.push(`/product-form?barcode=${encodeURIComponent(code)}`)}
+        footer={t("scan.scanned_n", { n: scannedCount })}
+      />
       <KeyboardAwareScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]} bottomOffset={90} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {/* Items */}
         <AppText style={styles.label}>{t("bill.items")}</AppText>
@@ -151,8 +174,13 @@ export default function BillForm() {
                 </Pressable>
               </View>
               <View style={styles.itemRow}>
-                <View style={{ flex: 1 }}>
-                  <Input label={t("bill.qty")} value={it.quantity} onChangeText={(v) => patch(it.key, { quantity: v })} keyboardType="decimal-pad" testID="bill-qty" />
+                <View style={{ flex: 1.4 }}>
+                  <AppText style={styles.lineTotalLabel}>{t("bill.qty")}</AppText>
+                  <View style={styles.stepper}>
+                    <Pressable onPress={() => step(it.key, -1)} style={styles.stepBtn} testID="bill-qty-minus"><Icon name="remove" size={20} color={colors.onSurface} /></Pressable>
+                    <Input value={it.quantity} onChangeText={(v) => patch(it.key, { quantity: v })} keyboardType="decimal-pad" style={styles.stepInput} testID="bill-qty" />
+                    <Pressable onPress={() => step(it.key, 1)} style={styles.stepBtn} testID="bill-qty-plus"><Icon name="add" size={20} color={colors.onSurface} /></Pressable>
+                  </View>
                 </View>
                 <View style={{ flex: 1 }}>
                   <Input label={t("bill.price")} value={it.price} onChangeText={(v) => patch(it.key, { price: v })} keyboardType="decimal-pad" testID="bill-price" />
@@ -183,9 +211,12 @@ export default function BillForm() {
             <Button label={t("common.close")} variant="ghost" small onPress={() => setPicker(false)} />
           </View>
         ) : (
+          <View style={{ gap: spacing.md }}>
+          <Button label={t("scan.title")} icon="barcode-outline" onPress={() => { setScannedCount(0); setScanOpen(true); }} testID="bill-scan" />
           <View style={styles.addRow}>
             <Button label={t("bill.from_stock")} icon="cube-outline" variant="secondary" onPress={() => setPicker(true)} style={{ flex: 1 }} testID="bill-add-stock" />
             <Button label={t("bill.other_item")} icon="add" variant="secondary" onPress={addCustom} style={{ flex: 1 }} testID="bill-add-custom" />
+          </View>
           </View>
         )}
 
@@ -234,6 +265,9 @@ const useStyles = makeStyles((colors) => ({
   lineTotalWrap: { minWidth: 84, alignItems: "flex-end", paddingBottom: 16 },
   lineTotalLabel: { fontSize: 12, color: colors.muted, fontWeight: "700" },
   lineTotal: { fontSize: 16, fontWeight: "800", color: colors.onSurface },
+  stepper: { flexDirection: "row", alignItems: "center", gap: 4 },
+  stepBtn: { width: 36, height: 44, borderRadius: radius.sm, alignItems: "center", justifyContent: "center", backgroundColor: colors.brandSecondary },
+  stepInput: { flex: 1, textAlign: "center", paddingHorizontal: 4 },
   warn: { color: colors.warning, fontWeight: "700", fontSize: 13 },
   addRow: { flexDirection: "row", gap: spacing.md },
   pickerBox: { backgroundColor: colors.surfaceSecondary, borderRadius: radius.md, padding: spacing.lg, gap: spacing.sm, ...shadow1 },

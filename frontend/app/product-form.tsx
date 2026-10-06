@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
+import { BarcodeScannerModal } from "@/src/components/barcode-scanner";
+import { Icon } from "@/src/components/ui/icon";
 import { Chips } from "@/src/components/ui/chips";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { useToast } from "@/src/components/ui/toast";
@@ -25,7 +27,7 @@ export default function ProductForm() {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: profile } = useProfile();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, barcode: barcodeParam } = useLocalSearchParams<{ id?: string; barcode?: string }>();
   const isEdit = !!id;
 
   const settings = profile?.business?.settings ?? { batch_enabled: false, expiry_enabled: false };
@@ -44,6 +46,8 @@ export default function ProductForm() {
   const [lowLevel, setLowLevel] = useState("");
   const [batch, setBatch] = useState("");
   const [expiry, setExpiry] = useState("");
+  const [barcode, setBarcode] = useState(barcodeParam ?? "");
+  const [scanOpen, setScanOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
 
@@ -57,6 +61,7 @@ export default function ProductForm() {
       setLowLevel(String(existing.low_stock_level ?? ""));
       setBatch(existing.batch_number ?? "");
       setExpiry(existing.expiry_date ?? "");
+      setBarcode(existing.barcode ?? "");
       setLoaded(true);
     }
   }, [existing, loaded]);
@@ -72,6 +77,7 @@ export default function ProductForm() {
         low_stock_level: parseFloat(lowLevel) || 0,
         batch_number: settings.batch_enabled ? batch.trim() || null : null,
         expiry_date: settings.expiry_enabled ? expiry.trim() || null : null,
+        barcode: barcode.trim() || null,
       };
       return isEdit ? api(`/products/${id}`, { method: "PUT", body }) : api("/products", { method: "POST", body });
     },
@@ -85,6 +91,7 @@ export default function ProductForm() {
       const d = String(e?.detail ?? "");
       if (d.startsWith("product_limit")) toast.show(t("stock.limit_reached", { limit: d.split(":")[1] ?? "100" }), "error");
       else if (d.includes("trial_ended")) toast.show(t("toast.trial_ended_edit"), "error");
+      else if (d.includes("barcode_exists")) toast.show(t("scan.exists"), "error");
       else toast.show(t("toast.error"), "error");
     },
   });
@@ -107,6 +114,20 @@ export default function ProductForm() {
         showsVerticalScrollIndicator={false}
       >
         <Input label={t("stock.name")} value={name} onChangeText={setName} error={error} testID="product-name" />
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 12 }}>
+            <View style={{ flex: 1 }}>
+              <Input label={`${t("scan.barcode")} (${t("common.optional")})`} value={barcode} onChangeText={setBarcode} autoCapitalize="none" testID="product-barcode" />
+            </View>
+            <Button label={t("scan.scan")} icon="barcode-outline" variant="secondary" small onPress={() => setScanOpen(true)} testID="product-scan" />
+          </View>
+          <AppText style={{ fontSize: 12, opacity: 0.7 }}>{t("scan.barcode_help")}</AppText>
+        </View>
+        <BarcodeScannerModal
+          visible={scanOpen}
+          onClose={() => setScanOpen(false)}
+          onCode={(code) => { setBarcode(code); return { ok: true, text: code }; }}
+        />
 
         <View style={styles.section}>
           <AppText style={styles.label}>{t("stock.unit")}</AppText>
