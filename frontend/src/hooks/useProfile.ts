@@ -11,6 +11,10 @@ export type Profile = {
   plan: string | null;
   features: any | null;
   can_edit?: boolean;
+  subscription?: { plan: string; paid: boolean; plan_end: string | null; days_left: number | null; expired: boolean };
+  plan_prices?: Record<string, number>;
+  purchasable_plans?: string[];
+  month_options?: number[];
   plans_config: Record<string, any>;
   business_types?: string[];
 };

@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
 import { Icon } from "@/src/components/ui/icon";
+import { useProfile } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -14,6 +15,8 @@ export default function TrialEnded() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const { data: profile } = useProfile();
+  const planEnded = !!profile?.subscription?.expired;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -21,14 +24,11 @@ export default function TrialEnded() {
         <View style={styles.iconCircle}>
           <Icon name="time-outline" size={56} color={colors.warning} />
         </View>
-        <AppText style={styles.title}>{t("trial.ended_title")}</AppText>
-        <AppText style={styles.msg}>{t("trial.ended_msg")}</AppText>
-        <View style={styles.contactBox}>
-          <Icon name="mail-outline" size={18} color={colors.onBrandTertiary} />
-          <AppText style={styles.contactText}>support@bizkhata.app</AppText>
-        </View>
+        <AppText style={styles.title}>{planEnded ? t("plans.renew_title") : t("trial.ended_title")}</AppText>
+        <AppText style={styles.msg}>{planEnded ? t("plans.renew_msg") : t("trial.ended_msg")}</AppText>
       </View>
       <View style={styles.footer}>
+        <Button label={t("plans.view_plans")} icon="card-outline" onPress={() => router.replace("/plans")} testID="trial-view-plans" />
         <Button label={t("trial.view_data")} variant="secondary" icon="eye-outline" onPress={() => router.replace("/(tabs)")} testID="trial-view-data" />
       </View>
     </View>

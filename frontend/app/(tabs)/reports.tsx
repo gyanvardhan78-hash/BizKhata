@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
+import { useGate } from "@/src/hooks/useGate";
 import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { DateFilterBar } from "@/src/components/date-filter";
@@ -27,6 +28,7 @@ export default function Reports() {
   const { t } = useI18n();
   const { width } = useWindowDimensions();
   const router = useRouter();
+  const { has, gate } = useGate();
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
   const chartWidth = Math.min(width, 640) - spacing.lg * 2 - spacing.lg * 2;
 
@@ -77,18 +79,18 @@ export default function Reports() {
       >
         {/* Shortcuts */}
         {[
-          { icon: "calendar-outline", title: t("mr.tab_card"), sub: t("mr.tab_card_sub"), to: "/monthly-report", id: "reports-link-monthly" },
-          { icon: "swap-vertical-outline", title: t("mr.cash_card"), sub: t("mr.cash_card_sub"), to: "/cashflow", id: "reports-link-cashflow" },
-          { icon: "storefront-outline", title: t("mr.suppliers_card"), sub: t("mr.suppliers_card_sub"), to: "/suppliers", id: "reports-link-suppliers" },
+          { icon: "calendar-outline", title: t("mr.tab_card"), sub: t("mr.tab_card_sub"), to: "/monthly-report", id: "reports-link-monthly", feature: "monthly_reports" },
+          { icon: "swap-vertical-outline", title: t("mr.cash_card"), sub: t("mr.cash_card_sub"), to: "/cashflow", id: "reports-link-cashflow", feature: "cashflow" },
+          { icon: "storefront-outline", title: t("mr.suppliers_card"), sub: t("mr.suppliers_card_sub"), to: "/suppliers", id: "reports-link-suppliers", feature: "suppliers" },
           { icon: "notifications-outline", title: t("mr.alerts_card"), sub: t("mr.alerts_card_sub"), to: "/alerts", id: "reports-link-alerts" },
         ].map((c) => (
-          <Pressable key={c.id} style={styles.linkCard} onPress={() => router.push(c.to as any)} testID={c.id}>
+          <Pressable key={c.id} style={styles.linkCard} onPress={() => (c.feature ? gate(c.feature, () => router.push(c.to as any)) : router.push(c.to as any))} testID={c.id}>
             <View style={styles.linkIcon}><Icon name={c.icon as any} size={22} color={colors.brandPrimary} /></View>
             <View style={{ flex: 1 }}>
               <AppText style={styles.linkTitle}>{c.title}</AppText>
               <AppText style={styles.linkSub}>{c.sub}</AppText>
             </View>
-            <Icon name="chevron-forward" size={18} color={colors.muted} />
+            <Icon name={(c as any).feature && !has((c as any).feature) ? "lock-closed" : "chevron-forward"} size={18} color={colors.muted} />
           </Pressable>
         ))}
 

@@ -9,7 +9,7 @@ import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { DateFilterBar } from "@/src/components/date-filter";
 import { EmptyState } from "@/src/components/ui/empty";
-import { useConfirm } from "@/src/components/ui/confirm";
+import { useGate } from "@/src/hooks/useGate";
 import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useProfile } from "@/src/hooks/useProfile";
@@ -25,6 +25,7 @@ export default function Sales() {
   const { colors } = useTheme();
   const { t } = useI18n();
   const router = useRouter();
+  const { gate } = useGate();
   const qc = useQueryClient();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const toast = useToast();
@@ -132,7 +133,7 @@ export default function Sales() {
       {canEdit ? (
         <Pressable
           style={[styles.fabBill, { bottom: bottomChrome + spacing.lg }]}
-          onPress={() => router.push("/bill-form")}
+          onPress={() => gate("bills", () => router.push("/bill-form"))}
           testID="sales-fab-bill"
         >
           <Icon name="receipt-outline" size={22} color={colors.brandPrimary} />

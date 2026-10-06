@@ -112,7 +112,7 @@ check("reopen shows live numbers", D(f"/reports/monthly/close?month={MONTH}").st
 
 # ---------- Excel export opens in a real spreadsheet reader ----------
 ex = G(f"/reports/monthly/export?month={MONTH}").json()
-check("export has filename", ex["filename"] == f"BizKhata-{MONTH}.xlsx")
+check("export has filename", ex["filename"] == f"DhanKiChori-{MONTH}.xlsx")
 import openpyxl
 wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(ex["content_base64"])))
 check("xlsx has 5 sheets", wb.sheetnames == ["Summary", "Expenses", "Udhaar pending", "Top products", "Cash flow"], wb.sheetnames)

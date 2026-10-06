@@ -59,7 +59,7 @@ export function buildBillHtml(bill: Bill, biz: BillBusiness, t: Tr): string {
     .thanks{text-align:center;margin-top:30px;color:#64748B}
   </style></head><body>
   <div class="head">
-    <h1>${esc(biz.name || "BizKhata")}</h1>
+    <h1>${esc(biz.name || "Dhan Ki Chori")}</h1>
     ${biz.address ? `<p class="muted">${esc(biz.address)}</p>` : ""}
     ${biz.phone ? `<p class="muted">${esc(biz.phone)}</p>` : ""}
   </div>

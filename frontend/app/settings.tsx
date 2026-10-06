@@ -103,11 +103,11 @@ export default function Settings() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `bizkhata_${kind}.csv`;
+        a.download = `dhankichori_${kind}.csv`;
         a.click();
         URL.revokeObjectURL(url);
       } else {
-        await Share.share({ title: `bizkhata_${kind}.csv`, message: csv });
+        await Share.share({ title: `dhankichori_${kind}.csv`, message: csv });
       }
       toast.show(t("toast.downloaded"));
     } catch {
@@ -159,6 +159,11 @@ export default function Settings() {
                   />
                 }
               />
+            </Section>
+
+            {/* Plan */}
+            <Section title={t("plans.title")}>
+              <ActionRow icon="card-outline" label={`${t("plans.your_plan")}: ${profile?.features?.label ?? ""}`} onPress={() => router.push("/plans")} testID="settings-plan" />
             </Section>
 
             {/* Stock rules */}

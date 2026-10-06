@@ -56,3 +56,47 @@ def public_razorpay_status() -> dict:
         "webhook_ready": bool(c["webhook_secret"]),
         "problem": c["problem"],
     }
+
+
+# ---------------------------------------------------------------------------
+# Talking to Razorpay (REST, no extra Python package needed)
+# ---------------------------------------------------------------------------
+import hashlib
+import hmac
+
+import httpx
+
+
+class RazorpayError(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"Razorpay error {status}: {body}")
+        self.status = status
+        self.body = body
+
+
+async def razorpay_request(method: str, path: str, json: Optional[dict] = None) -> dict:
+    cfg = get_razorpay_config()
+    if not cfg["configured"]:
+        raise RazorpayError(503, "not_configured")
+    async with httpx.AsyncClient(timeout=25) as client:
+        r = await client.request(method, RAZORPAY_API_BASE + path, auth=(cfg["key_id"], cfg["key_secret"]), json=json)
+    if r.status_code >= 400:
+        raise RazorpayError(r.status_code, r.text[:300])
+    return r.json()
+
+
+def verify_payment_link_signature(link_id: str, reference_id: str, status: str, payment_id: str, signature: str) -> bool:
+    secret = get_razorpay_config()["key_secret"]
+    if not secret or not signature:
+        return False
+    msg = f"{link_id}|{reference_id}|{status}|{payment_id}"
+    expected = hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+def verify_webhook_signature(raw_body: bytes, signature: str) -> bool:
+    secret = get_razorpay_config()["webhook_secret"]
+    if not secret or not signature:
+        return False
+    expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)

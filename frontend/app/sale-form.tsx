@@ -11,6 +11,7 @@ import { Input } from "@/src/components/ui/input";
 import { Chips } from "@/src/components/ui/chips";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { CustomerPicker } from "@/src/components/customer-picker";
+import { useGate } from "@/src/hooks/useGate";
 import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useI18n } from "@/src/i18n";
@@ -44,6 +45,7 @@ export default function SaleForm() {
   const [quantity, setQuantity] = useState("1");
   const [payment, setPayment] = useState<string>("cash");
   const [customer, setCustomer] = useState("");
+  const { has } = useGate();
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -167,7 +169,7 @@ export default function SaleForm() {
 
         <View style={styles.section}>
           <AppText style={styles.label}>{t("sales.payment_mode")}</AppText>
-          <Chips options={PAYMENT_MODES.map((m) => ({ value: m, label: t(`payment.${m}`) }))} value={payment} onChange={setPayment} wrap testIDPrefix="sale-payment" />
+          <Chips options={PAYMENT_MODES.map((m) => ({ value: m, label: t(`payment.${m}`) }))} value={payment} onChange={(v) => (v === "credit" && !has("udhaar") ? router.push("/plans?need=udhaar") : setPayment(v))} wrap testIDPrefix="sale-payment" />
         </View>
 
         {payment === "credit" ? (

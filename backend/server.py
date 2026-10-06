@@ -1,10 +1,11 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, Header, Query
-from fastapi.responses import PlainTextResponse
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Header, Query, Request
+from fastapi.responses import PlainTextResponse, HTMLResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
-from payments_config import public_razorpay_status
+from payments_config import (public_razorpay_status, get_razorpay_config, razorpay_request, RazorpayError,
+                             verify_payment_link_signature, verify_webhook_signature)
 import os
 import io
 import csv
@@ -41,16 +42,23 @@ logger = logging.getLogger(__name__)
 # Plan / feature-flag config. Central map so features can be locked later
 # without rewriting screens. V1: trial == full Basic.
 # ---------------------------------------------------------------------------
+APP_NAME = "Dhan Ki Chori"
+APP_SCHEME = "dhankichori"
+
+BASIC_FEATURES = ["sales", "expenses", "inventory", "reports", "export"]
+STANDARD_FEATURES = BASIC_FEATURES + ["bills", "udhaar", "cashflow", "suppliers", "monthly_reports", "excel_export", "barcode"]
+PRO_FEATURES = STANDARD_FEATURES + ["budgeting", "gst", "backup", "multi_user"]
 PLANS = {
-    "trial": {"label": "Trial", "max_products": 100, "max_users": 1,
-              "features": ["sales", "expenses", "inventory", "reports", "export"]},
-    "basic": {"label": "Basic", "max_products": 100, "max_users": 1,
-              "features": ["sales", "expenses", "inventory", "reports", "export"]},
-    "standard": {"label": "Standard", "max_products": 1000, "max_users": 3,
-                 "features": ["sales", "expenses", "inventory", "reports", "export"]},
-    "pro": {"label": "Pro", "max_products": 100000, "max_users": 10,
-            "features": ["sales", "expenses", "inventory", "reports", "export"]},
+    # during the 14-day trial a shop can try everything in Standard
+    "trial": {"label": "Trial", "max_products": 500, "max_users": 1, "features": STANDARD_FEATURES},
+    "basic": {"label": "Basic", "max_products": 100, "max_users": 1, "features": BASIC_FEATURES},
+    "standard": {"label": "Standard", "max_products": 500, "max_users": 2, "features": STANDARD_FEATURES},
+    "pro": {"label": "Pro", "max_products": 100000, "max_users": 5, "features": PRO_FEATURES},
 }
+# Monthly prices in rupees. Pro is shown in the app but cannot be bought until Version 3 is ready.
+PLAN_PRICES = {"basic": 99, "standard": 199, "pro": 399}
+PURCHASABLE_PLANS = ["basic", "standard"]
+MONTH_OPTIONS = {1: 30, 3: 90, 12: 365}   # months -> days added
 VALID_PLANS = list(PLANS.keys())
 TRIAL_DAYS = 14
 
@@ -104,15 +112,58 @@ def trial_info(business: dict) -> dict:
     return {"plan": plan, "days_left": days_left, "trial_end": end_dt.isoformat(), "expired": expired}
 
 
+def plan_end_dt(business: dict) -> Optional[datetime]:
+    pe = business.get("plan_end")
+    if not pe:
+        return None
+    if isinstance(pe, str):
+        try:
+            pe = datetime.fromisoformat(pe)
+        except ValueError:
+            return None
+    return ensure_aware(pe)
+
+
+def paid_plan_expired(business: dict) -> bool:
+    """A paid plan with an end date that has passed. Plans set by hand with no end date never expire."""
+    if business.get("plan") not in ("basic", "standard", "pro"):
+        return False
+    end = plan_end_dt(business)
+    return bool(end and end <= now_utc())
+
+
+def effective_plan(business: Optional[dict]) -> str:
+    if not business:
+        return "trial"
+    plan = business.get("plan", "trial")
+    return plan if plan in PLANS else "trial"
+
+
+def subscription_info(business: dict) -> dict:
+    plan = business.get("plan", "trial")
+    end = plan_end_dt(business)
+    paid = plan in ("basic", "standard", "pro")
+    expired = paid_plan_expired(business)
+    days_left = None
+    if paid and end:
+        days_left = max(0, int((end - now_utc()).total_seconds() // 86400) + (1 if (end - now_utc()).total_seconds() % 86400 else 0))
+    return {"plan": plan, "paid": paid, "plan_end": end.isoformat() if end else None,
+            "days_left": days_left, "expired": expired}
+
+
 def can_edit(is_owner: bool, business: Optional[dict]) -> bool:
     if is_owner:
         return True
     if not business:
         return False
     if business.get("plan") in ("basic", "standard", "pro"):
-        return True
+        return not paid_plan_expired(business)
     # trial
     return not trial_info(business)["expired"]
+
+
+def has_feature(business: Optional[dict], feature: str) -> bool:
+    return feature in PLANS[effective_plan(business)]["features"]
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +221,28 @@ async def require_customer(user: dict = Depends(get_current_user)) -> dict:
     if not business:
         raise HTTPException(status_code=400, detail="Complete onboarding first")
     return user
+
+
+def require_feature(feature: str):
+    """Like require_customer, but the shop's plan must include `feature`."""
+    async def dep(user: dict = Depends(require_customer)) -> dict:
+        if not has_feature(await get_business(user), feature):
+            raise HTTPException(status_code=403, detail=f"feature_locked:{feature}")
+        return user
+    return dep
+
+
+def require_feature_edit(feature: str):
+    async def dep(user: dict = Depends(require_customer_edit)) -> dict:
+        if not has_feature(await get_business(user), feature):
+            raise HTTPException(status_code=403, detail=f"feature_locked:{feature}")
+        return user
+    return dep
+
+
+async def assert_feature(user: dict, feature: str):
+    if not has_feature(await get_business(user), feature):
+        raise HTTPException(status_code=403, detail=f"feature_locked:{feature}")
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +361,11 @@ class CustomerIn(BaseModel):
     def clean_opt(cls, v):
         v = (v or "").strip()
         return v[:200] or None
+
+
+class CreatePaymentIn(BaseModel):
+    plan: Literal["basic", "standard", "pro"]
+    months: int = 1
 
 
 class SupplierIn(BaseModel):
@@ -535,9 +613,12 @@ async def get_profile(user: dict = Depends(get_current_user)):
     return {
         "user": public_user(user), "is_owner": False, "needs_onboarding": False,
         "business": business, "trial": ti, "plan": plan,
-        "features": PLANS.get(plan, PLANS["trial"]),
+        "features": PLANS[effective_plan(business)],
+        "subscription": subscription_info(business),
         "can_edit": can_edit(False, business),
         "plans_config": PLANS,
+        "plan_prices": PLAN_PRICES, "purchasable_plans": PURCHASABLE_PLANS,
+        "month_options": list(MONTH_OPTIONS.keys()),
     }
 
 
@@ -702,6 +783,8 @@ async def list_sales(user: dict = Depends(require_customer),
 async def create_sale(payload: SaleIn, user: dict = Depends(require_customer_edit)):
     uid = user["user_id"]
     data = payload.model_dump()
+    if payload.payment_mode == "credit":
+        await assert_feature(user, "udhaar")
     if payload.payment_mode == "credit" and not payload.customer_id:
         raise HTTPException(status_code=400, detail="customer_required")
     if payload.customer_id:
@@ -735,6 +818,8 @@ async def update_sale(sale_id: str, payload: SaleIn, user: dict = Depends(requir
     if existing.get("bill_id"):
         raise HTTPException(status_code=400, detail="bill_sale_locked")
     update = payload.model_dump()
+    if payload.payment_mode == "credit":
+        await assert_feature(user, "udhaar")
     if payload.payment_mode == "credit" and not payload.customer_id:
         raise HTTPException(status_code=400, detail="customer_required")
     if payload.customer_id:
@@ -879,13 +964,12 @@ async def list_products(user: dict = Depends(require_customer), search: Optional
         s = search.lower()
         rows = [r for r in rows if s in r.get("name", "").lower() or s in (r.get("barcode") or "").lower()]
     rows.sort(key=lambda x: x.get("name", "").lower())
-    plan = (await get_business(user)).get("plan", "trial")
-    limit = PLANS.get(plan, PLANS["trial"])["max_products"]
+    limit = PLANS[effective_plan(await get_business(user))]["max_products"]
     return {"items": rows, "count": len(rows), "limit": limit}
 
 
 @api_router.get("/products/by-barcode/{code}")
-async def product_by_barcode(code: str, user: dict = Depends(require_customer)):
+async def product_by_barcode(code: str, user: dict = Depends(require_feature("barcode"))):
     row = await db.products.find_one({"user_id": user["user_id"], "deleted_at": None, "barcode": code.strip()}, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -902,7 +986,7 @@ async def create_product(payload: ProductIn, user: dict = Depends(require_custom
     uid = user["user_id"]
     business = await get_business(user)
     plan = business.get("plan", "trial")
-    limit = PLANS.get(plan, PLANS["trial"])["max_products"]
+    limit = PLANS[effective_plan(business)]["max_products"]
     count = await db.products.count_documents({"user_id": uid, "deleted_at": None})
     if count >= limit:
         raise HTTPException(status_code=403, detail=f"product_limit:{limit}")
@@ -1087,7 +1171,7 @@ async def customer_balance(uid: str, customer_id: str) -> dict:
 
 
 @api_router.get("/customers")
-async def list_customers(user: dict = Depends(require_customer)):
+async def list_customers(user: dict = Depends(require_feature("udhaar"))):
     uid = user["user_id"]
     rows = await db.customers.find({"user_id": uid, "deleted_at": None}, {"_id": 0}).to_list(10000)
     totals = await customer_totals(uid)
@@ -1106,7 +1190,7 @@ async def list_customers(user: dict = Depends(require_customer)):
 
 
 @api_router.post("/customers")
-async def create_customer(payload: CustomerIn, user: dict = Depends(require_customer_edit)):
+async def create_customer(payload: CustomerIn, user: dict = Depends(require_feature_edit("udhaar"))):
     uid = user["user_id"]
     dup = await db.customers.find_one(
         {"user_id": uid, "deleted_at": None, "name_lower": payload.name.lower(), "phone": payload.phone}, {"_id": 0})
@@ -1123,7 +1207,7 @@ async def create_customer(payload: CustomerIn, user: dict = Depends(require_cust
 
 
 @api_router.put("/customers/{customer_id}")
-async def update_customer(customer_id: str, payload: CustomerIn, user: dict = Depends(require_customer_edit)):
+async def update_customer(customer_id: str, payload: CustomerIn, user: dict = Depends(require_feature_edit("udhaar"))):
     uid = user["user_id"]
     existing = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
@@ -1139,7 +1223,7 @@ async def update_customer(customer_id: str, payload: CustomerIn, user: dict = De
 
 
 @api_router.delete("/customers/{customer_id}")
-async def delete_customer(customer_id: str, user: dict = Depends(require_customer_edit)):
+async def delete_customer(customer_id: str, user: dict = Depends(require_feature_edit("udhaar"))):
     uid = user["user_id"]
     existing = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
@@ -1152,7 +1236,7 @@ async def delete_customer(customer_id: str, user: dict = Depends(require_custome
 
 
 @api_router.get("/customers/{customer_id}/ledger")
-async def customer_ledger(customer_id: str, user: dict = Depends(require_customer)):
+async def customer_ledger(customer_id: str, user: dict = Depends(require_feature("udhaar"))):
     uid = user["user_id"]
     customer = await db.customers.find_one({"id": customer_id, "user_id": uid, "deleted_at": None},
                                            {"_id": 0, "name_lower": 0})
@@ -1181,7 +1265,7 @@ async def customer_ledger(customer_id: str, user: dict = Depends(require_custome
 
 @api_router.post("/customers/{customer_id}/payments")
 async def receive_payment(customer_id: str, payload: CustomerPaymentIn,
-                          user: dict = Depends(require_customer_edit)):
+                          user: dict = Depends(require_feature_edit("udhaar"))):
     uid = user["user_id"]
     customer = await get_customer_or_400(uid, customer_id)
     bal = await customer_balance(uid, customer_id)
@@ -1197,7 +1281,7 @@ async def receive_payment(customer_id: str, payload: CustomerPaymentIn,
 
 
 @api_router.delete("/customer-payments/{payment_id}")
-async def delete_customer_payment(payment_id: str, user: dict = Depends(require_customer_edit)):
+async def delete_customer_payment(payment_id: str, user: dict = Depends(require_feature_edit("udhaar"))):
     uid = user["user_id"]
     existing = await db.customer_payments.find_one({"id": payment_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not existing:
@@ -1231,7 +1315,7 @@ async def delete_bill_and_restore(uid: str, bill_id: str):
 
 
 @api_router.post("/bills")
-async def create_bill(payload: BillIn, user: dict = Depends(require_customer_edit)):
+async def create_bill(payload: BillIn, user: dict = Depends(require_feature_edit("bills"))):
     uid = user["user_id"]
     if payload.payment_mode == "credit" and not payload.customer_id:
         raise HTTPException(status_code=400, detail="customer_required")
@@ -1286,7 +1370,7 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_customer_edi
 
 
 @api_router.get("/bills/{bill_id}")
-async def get_bill(bill_id: str, user: dict = Depends(require_customer)):
+async def get_bill(bill_id: str, user: dict = Depends(require_feature("bills"))):
     uid = user["user_id"]
     bill = await db.bills.find_one({"id": bill_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not bill:
@@ -1297,7 +1381,7 @@ async def get_bill(bill_id: str, user: dict = Depends(require_customer)):
 
 
 @api_router.delete("/bills/{bill_id}")
-async def delete_bill(bill_id: str, user: dict = Depends(require_customer_edit)):
+async def delete_bill(bill_id: str, user: dict = Depends(require_feature_edit("bills"))):
     await delete_bill_and_restore(user["user_id"], bill_id)
     return {"ok": True}
 
@@ -1371,7 +1455,7 @@ async def get_supplier_or_404(uid: str, supplier_id: str) -> dict:
 
 
 @api_router.get("/suppliers")
-async def list_suppliers(user: dict = Depends(require_customer)):
+async def list_suppliers(user: dict = Depends(require_feature("suppliers"))):
     uid = user["user_id"]
     rows = await db.suppliers.find({"user_id": uid, "deleted_at": None}, {"_id": 0, "name_lower": 0}).to_list(10000)
     totals = await supplier_totals(uid)
@@ -1387,7 +1471,7 @@ async def list_suppliers(user: dict = Depends(require_customer)):
 
 
 @api_router.post("/suppliers")
-async def create_supplier(payload: SupplierIn, user: dict = Depends(require_customer_edit)):
+async def create_supplier(payload: SupplierIn, user: dict = Depends(require_feature_edit("suppliers"))):
     uid = user["user_id"]
     if await db.suppliers.find_one({"user_id": uid, "deleted_at": None, "name_lower": payload.name.lower()}):
         raise HTTPException(status_code=400, detail="supplier_exists")
@@ -1400,7 +1484,7 @@ async def create_supplier(payload: SupplierIn, user: dict = Depends(require_cust
 
 
 @api_router.put("/suppliers/{supplier_id}")
-async def update_supplier(supplier_id: str, payload: SupplierIn, user: dict = Depends(require_customer_edit)):
+async def update_supplier(supplier_id: str, payload: SupplierIn, user: dict = Depends(require_feature_edit("suppliers"))):
     uid = user["user_id"]
     existing = await get_supplier_or_404(uid, supplier_id)
     upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note}
@@ -1410,7 +1494,7 @@ async def update_supplier(supplier_id: str, payload: SupplierIn, user: dict = De
 
 
 @api_router.delete("/suppliers/{supplier_id}")
-async def delete_supplier(supplier_id: str, user: dict = Depends(require_customer_edit)):
+async def delete_supplier(supplier_id: str, user: dict = Depends(require_feature_edit("suppliers"))):
     uid = user["user_id"]
     await get_supplier_or_404(uid, supplier_id)
     t = (await supplier_totals(uid)).get(supplier_id, {"purchases": 0.0, "paid": 0.0})
@@ -1421,7 +1505,7 @@ async def delete_supplier(supplier_id: str, user: dict = Depends(require_custome
 
 
 @api_router.get("/suppliers/{supplier_id}/ledger")
-async def supplier_ledger(supplier_id: str, user: dict = Depends(require_customer)):
+async def supplier_ledger(supplier_id: str, user: dict = Depends(require_feature("suppliers"))):
     uid = user["user_id"]
     sup = await get_supplier_or_404(uid, supplier_id)
     rows = await db.supplier_entries.find({"user_id": uid, "deleted_at": None, "supplier_id": supplier_id},
@@ -1440,7 +1524,7 @@ async def supplier_ledger(supplier_id: str, user: dict = Depends(require_custome
 
 
 @api_router.post("/suppliers/{supplier_id}/entries")
-async def add_supplier_entry(supplier_id: str, payload: SupplierEntryIn, user: dict = Depends(require_customer_edit)):
+async def add_supplier_entry(supplier_id: str, payload: SupplierEntryIn, user: dict = Depends(require_feature_edit("suppliers"))):
     uid = user["user_id"]
     sup = await get_supplier_or_404(uid, supplier_id)
     t = (await supplier_totals(uid)).get(supplier_id, {"purchases": 0.0, "paid": 0.0})
@@ -1467,7 +1551,7 @@ async def add_supplier_entry(supplier_id: str, payload: SupplierEntryIn, user: d
 
 
 @api_router.delete("/supplier-entries/{entry_id}")
-async def delete_supplier_entry(entry_id: str, user: dict = Depends(require_customer_edit)):
+async def delete_supplier_entry(entry_id: str, user: dict = Depends(require_feature_edit("suppliers"))):
     uid = user["user_id"]
     e = await db.supplier_entries.find_one({"id": entry_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not e:
@@ -1519,7 +1603,7 @@ async def cashflow_data(uid: str, start: str, end: str) -> dict:
 
 
 @api_router.get("/cashflow")
-async def cashflow(user: dict = Depends(require_customer), filter: str = Query("month"),
+async def cashflow(user: dict = Depends(require_feature("cashflow")), filter: str = Query("month"),
                    frm: Optional[str] = Query(None, alias="from"), to: Optional[str] = Query(None)):
     start, end = resolve_range(filter, frm, to)
     return await cashflow_data(user["user_id"], start, end)
@@ -1620,7 +1704,7 @@ async def build_monthly(uid: str, month: str) -> dict:
 
 
 @api_router.get("/reports/monthly")
-async def monthly_report(month: str = Query(...), user: dict = Depends(require_customer)):
+async def monthly_report(month: str = Query(...), user: dict = Depends(require_feature("monthly_reports"))):
     uid = user["user_id"]
     month_bounds(month)
     closed = await db.month_closes.find_one({"user_id": uid, "month": month}, {"_id": 0})
@@ -1630,7 +1714,7 @@ async def monthly_report(month: str = Query(...), user: dict = Depends(require_c
 
 
 @api_router.post("/reports/monthly/close")
-async def close_month(month: str = Query(...), user: dict = Depends(require_customer_edit)):
+async def close_month(month: str = Query(...), user: dict = Depends(require_feature_edit("monthly_reports"))):
     uid = user["user_id"]
     month_bounds(month)
     snap = await build_monthly(uid, month)
@@ -1641,7 +1725,7 @@ async def close_month(month: str = Query(...), user: dict = Depends(require_cust
 
 
 @api_router.delete("/reports/monthly/close")
-async def reopen_month(month: str = Query(...), user: dict = Depends(require_customer_edit)):
+async def reopen_month(month: str = Query(...), user: dict = Depends(require_feature_edit("monthly_reports"))):
     month_bounds(month)
     await db.month_closes.delete_one({"user_id": user["user_id"], "month": month})
     return {"ok": True}
@@ -1709,14 +1793,14 @@ def make_xlsx(sheets: list) -> bytes:
 
 
 @api_router.get("/reports/monthly/export")
-async def monthly_export(month: str = Query(...), user: dict = Depends(require_customer)):
+async def monthly_export(month: str = Query(...), user: dict = Depends(require_feature("excel_export"))):
     uid = user["user_id"]
     month_bounds(month)
     closed = await db.month_closes.find_one({"user_id": uid, "month": month}, {"_id": 0})
     r = closed["snapshot"] if closed else await build_monthly(uid, month)
     biz = await get_business(user) or {}
     sales, exp, ud, pay, st, cf = r["sales"], r["expenses"], r["udhaar"], r["payables"], r["stock"], r["cash_flow"]
-    summary = [["BizKhata monthly report", biz.get("name") or ""], ["Month", month],
+    summary = [[f"{APP_NAME} monthly report", biz.get("name") or ""], ["Month", month],
                ["Total sales", sales["total"]], ["Bills made", sales["bills"]],
                ["Cash sales", sales["by_mode"]["cash"]], ["UPI sales", sales["by_mode"]["upi"]],
                ["Card sales", sales["by_mode"]["card"]], ["Credit (udhaar) sales", sales["by_mode"]["credit"]],
@@ -1735,7 +1819,7 @@ async def monthly_export(month: str = Query(...), user: dict = Depends(require_c
         ("Cash flow", [["Date", "Money in", "Money out"]] + [[d["date"], d["in"], d["out"]] for d in cf["series"]]),
     ]
     data = make_xlsx(sheets)
-    return {"filename": f"BizKhata-{month}.xlsx", "content_base64": base64.b64encode(data).decode("ascii")}
+    return {"filename": f"DhanKiChori-{month}.xlsx", "content_base64": base64.b64encode(data).decode("ascii")}
 
 
 # ---- alerts ----
@@ -1768,6 +1852,151 @@ async def alerts(user: dict = Depends(require_customer)):
     out["count"] = len(out["low_stock"]) + len(out["expiring"]) + len(out["expired"]) + len(overdue) + len(
         [r for r in reminders if r["customer_id"] not in {o["customer_id"] for o in overdue}])
     return out
+
+
+# ---------------------------------------------------------------------------
+# SUBSCRIPTION PAYMENTS (Razorpay Payment Links)
+#   1. app asks us to create a payment link  -> we create it at Razorpay
+#   2. the customer pays on Razorpay's secure page (UPI / card / netbanking)
+#   3. we confirm with Razorpay (callback signature, webhook, or by asking Razorpay) and switch the plan on
+# ---------------------------------------------------------------------------
+def public_base_url(request: Request) -> str:
+    env = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if env:
+        return env
+    base = str(request.base_url).rstrip("/")
+    host = request.url.hostname or ""
+    if base.startswith("http://") and host not in ("localhost", "127.0.0.1"):
+        base = "https://" + base[len("http://"):]
+    return base
+
+
+async def activate_payment(payment_id: str, razorpay_payment_id: Optional[str]) -> Optional[dict]:
+    """Marks a payment paid and switches the plan on. Safe to call many times: only the first call acts."""
+    ts = now_utc()
+    doc = await db.payments.find_one_and_update(
+        {"id": payment_id, "status": {"$ne": "paid"}},
+        {"$set": {"status": "paid", "paid_at": ts.isoformat(), "razorpay_payment_id": razorpay_payment_id}},
+        return_document=ReturnDocument.BEFORE, projection={"_id": 0})
+    if not doc:
+        return None
+    biz = await db.businesses.find_one({"user_id": doc["user_id"]}, {"_id": 0}) or {}
+    start = ts
+    cur_end = plan_end_dt(biz)
+    # renewing the same plan before it ends adds time on top of what is left
+    if biz.get("plan") == doc["plan"] and cur_end and cur_end > ts:
+        start = cur_end
+    new_end = start + timedelta(days=MONTH_OPTIONS[doc["months"]])
+    await db.businesses.update_one({"user_id": doc["user_id"]},
+                                   {"$set": {"plan": doc["plan"], "plan_end": new_end.isoformat(),
+                                             "last_payment_at": ts.isoformat()}})
+    await db.payments.update_one({"id": payment_id}, {"$set": {"plan_end": new_end.isoformat()}})
+    return {**doc, "plan_end": new_end.isoformat()}
+
+
+@api_router.post("/payments/create-link")
+async def create_payment_link(payload: CreatePaymentIn, request: Request, user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    if payload.plan not in PURCHASABLE_PLANS:
+        raise HTTPException(status_code=400, detail="plan_not_available")
+    if payload.months not in MONTH_OPTIONS:
+        raise HTTPException(status_code=400, detail="bad_months")
+    cfg = get_razorpay_config()
+    if not cfg["configured"]:
+        raise HTTPException(status_code=503, detail="payments_not_configured")
+    amount = PLAN_PRICES[payload.plan] * payload.months
+    pay_id = new_id("pay")
+    biz = await get_business(user) or {}
+    body = {
+        "amount": amount * 100, "currency": "INR", "accept_partial": False,
+        "reference_id": pay_id,
+        "description": f"{APP_NAME} {PLANS[payload.plan]['label']} plan - {payload.months} month(s)",
+        "customer": {"name": (biz.get("name") or user.get("name") or "Customer")[:50], "email": user.get("email")},
+        "notify": {"sms": False, "email": False}, "reminder_enable": False,
+        "callback_url": f"{public_base_url(request)}/api/payments/callback", "callback_method": "get",
+        "expire_by": int((now_utc() + timedelta(hours=2)).timestamp()),
+        "notes": {"user_id": uid, "plan": payload.plan, "months": str(payload.months)},
+    }
+    try:
+        link = await razorpay_request("POST", "/payment_links", body)
+    except RazorpayError as e:
+        logger.error("Razorpay create link failed: %s", e)
+        raise HTTPException(status_code=502, detail="payment_provider_error")
+    doc = {"id": pay_id, "user_id": uid, "plan": payload.plan, "months": payload.months, "amount": amount,
+           "currency": "INR", "status": "created", "mode": cfg["mode"], "razorpay_link_id": link.get("id"),
+           "short_url": link.get("short_url"), "created_at": now_utc().isoformat(), "paid_at": None}
+    await db.payments.insert_one(dict(doc))
+    return {"payment_id": pay_id, "short_url": link.get("short_url"), "amount": amount, "mode": cfg["mode"]}
+
+
+@api_router.get("/payments/{payment_id}/status")
+async def payment_status(payment_id: str, user: dict = Depends(require_customer)):
+    uid = user["user_id"]
+    doc = await db.payments.find_one({"id": payment_id, "user_id": uid}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    if doc["status"] != "paid" and doc.get("razorpay_link_id"):
+        try:
+            link = await razorpay_request("GET", f"/payment_links/{doc['razorpay_link_id']}")
+            if link.get("status") == "paid" and int(link.get("amount_paid", 0)) >= doc["amount"] * 100:
+                pays = link.get("payments") or []
+                await activate_payment(payment_id, (pays[0].get("payment_id") if pays else None))
+        except RazorpayError as e:
+            logger.warning("Razorpay status check failed: %s", e)
+        doc = await db.payments.find_one({"id": payment_id, "user_id": uid}, {"_id": 0})
+    biz = await get_business(user) or {}
+    return {"status": doc["status"], "plan": doc["plan"], "months": doc["months"], "amount": doc["amount"],
+            "subscription": subscription_info(biz)}
+
+
+def _result_page(ok: bool, message: str, deep_link: str) -> HTMLResponse:
+    color = "#16A34A" if ok else "#DC2626"
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{APP_NAME}</title><style>body{{font-family:Arial,sans-serif;text-align:center;padding:48px 24px;color:#0F172A}}
+h1{{color:{color}}}a{{display:inline-block;margin-top:24px;background:#2563EB;color:#fff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:700}}</style></head>
+<body><h1>{'&#10003;' if ok else '!'} {message}</h1><p>You can go back to {APP_NAME}.</p>
+<a href="{deep_link}">Open {APP_NAME}</a><script>setTimeout(function(){{window.location.href="{deep_link}";}},600);</script></body></html>"""
+    return HTMLResponse(html)
+
+
+@api_router.get("/payments/callback")
+async def payment_callback(razorpay_payment_id: str = "", razorpay_payment_link_id: str = "",
+                           razorpay_payment_link_reference_id: str = "", razorpay_payment_link_status: str = "",
+                           razorpay_signature: str = ""):
+    """Razorpay sends the customer here after paying. We verify the signature before trusting anything."""
+    link = f"{APP_SCHEME}://payment-result?id={razorpay_payment_link_reference_id}"
+    if not verify_payment_link_signature(razorpay_payment_link_id, razorpay_payment_link_reference_id,
+                                         razorpay_payment_link_status, razorpay_payment_id, razorpay_signature):
+        return _result_page(False, "Payment could not be verified", link + "&status=failed")
+    if razorpay_payment_link_status != "paid":
+        return _result_page(False, "Payment was not completed", link + "&status=failed")
+    doc = await db.payments.find_one({"id": razorpay_payment_link_reference_id, "razorpay_link_id": razorpay_payment_link_id},
+                                     {"_id": 0})
+    if not doc:
+        return _result_page(False, "Payment record not found", link + "&status=failed")
+    await activate_payment(doc["id"], razorpay_payment_id)
+    return _result_page(True, "Payment successful", link + "&status=paid")
+
+
+@api_router.post("/payments/webhook")
+async def payment_webhook(request: Request):
+    """Backup confirmation straight from Razorpay (works even if the customer closes the browser early)."""
+    raw = await request.body()
+    if not verify_webhook_signature(raw, request.headers.get("X-Razorpay-Signature", "")):
+        raise HTTPException(status_code=400, detail="bad_signature")
+    import json as _json
+    try:
+        evt = _json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad_json")
+    if evt.get("event") == "payment_link.paid":
+        ent = ((evt.get("payload") or {}).get("payment_link") or {}).get("entity") or {}
+        pay_ent = ((evt.get("payload") or {}).get("payment") or {}).get("entity") or {}
+        ref = ent.get("reference_id")
+        doc = await db.payments.find_one({"id": ref}, {"_id": 0}) if ref else None
+        if doc and int(ent.get("amount_paid", 0)) >= doc["amount"] * 100:
+            await activate_payment(doc["id"], pay_ent.get("id"))
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1820,6 +2049,30 @@ def _parse(s):
         return None
 
 
+@api_router.get("/admin/revenue")
+async def admin_revenue(user: dict = Depends(require_owner)):
+    paid = await db.payments.find({"status": "paid"}, {"_id": 0}).to_list(100000)
+    month = now_utc().strftime("%Y-%m")
+    live = [p for p in paid if p.get("mode") != "test"]
+    def total(rows): return round(sum(p["amount"] for p in rows), 2)
+    bizs = await db.businesses.find({}, {"_id": 0}).to_list(100000)
+    by_plan = {k: 0 for k in ("basic", "standard", "pro")}
+    expiring = []
+    soon = now_utc() + timedelta(days=7)
+    for b in bizs:
+        if b.get("plan") in by_plan and not paid_plan_expired(b):
+            by_plan[b["plan"]] += 1
+            end = plan_end_dt(b)
+            if end and end <= soon:
+                expiring.append({"business": b.get("name"), "plan": b["plan"], "plan_end": end.isoformat()})
+    recent = sorted(paid, key=lambda p: p.get("paid_at") or "", reverse=True)[:15]
+    return {"revenue_all_time": total(live), "revenue_this_month": total([p for p in live if (p.get("paid_at") or "")[:7] == month]),
+            "test_payments_total": total([p for p in paid if p.get("mode") == "test"]),
+            "payments_count": len(live), "active_by_plan": by_plan, "expiring_soon": expiring[:20],
+            "recent": [{"plan": p["plan"], "months": p["months"], "amount": p["amount"], "mode": p.get("mode"),
+                        "paid_at": p.get("paid_at")} for p in recent]}
+
+
 @api_router.get("/admin/users")
 async def admin_users(owner: dict = Depends(require_owner)):
     businesses = await db.businesses.find({}, {"_id": 0}).to_list(100000)
@@ -1840,7 +2093,8 @@ async def admin_users(owner: dict = Depends(require_owner)):
 
 @api_router.put("/admin/users/{user_id}/plan")
 async def admin_set_plan(user_id: str, payload: PlanIn, owner: dict = Depends(require_owner)):
-    res = await db.businesses.update_one({"user_id": user_id}, {"$set": {"plan": payload.plan}})
+    # a plan you set by hand has no end date (any old paid end date is cleared)
+    res = await db.businesses.update_one({"user_id": user_id}, {"$set": {"plan": payload.plan}, "$unset": {"plan_end": ""}})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Business not found")
     return {"ok": True, "plan": payload.plan}
@@ -1861,7 +2115,7 @@ async def admin_extend_trial(user_id: str, payload: ExtendTrialIn, owner: dict =
 
 @api_router.get("/")
 async def root():
-    return {"message": "BizKhata API"}
+    return {"message": f"{APP_NAME} API"}
 
 
 app.include_router(api_router)
@@ -1886,7 +2140,7 @@ async def startup():
     await db.sales.create_index("user_id")
     await db.expenses.create_index("user_id")
     await db.products.create_index("user_id")
-    logger.info("BizKhata API started. Owner: %s", OWNER_EMAIL or "(not set)")
+    logger.info("%s API started. Owner: %s", APP_NAME, OWNER_EMAIL or "(not set)")
 
 
 @app.on_event("shutdown")

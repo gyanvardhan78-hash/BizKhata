@@ -1,4 +1,4 @@
-// Design tokens for BizKhata. Light theme only. Values come from
+// Design tokens for Dhan Ki Chori. Light theme only. Values come from
 // /app/design_guidelines.json (Royal Blue brand).
 import { useMemo } from "react";
 import { Appearance, StyleSheet, useColorScheme } from "react-native";

@@ -1,23 +1,23 @@
 {
   "expo": {
-    "name": "BizKhata",
-    "slug": "bizkhata",
-    "version": "1.0.7",
+    "name": "Dhan Ki Chori",
+    "slug": "dhan-ki-chori",
+    "version": "1.0.8",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "bizkhata",
+    "scheme": "dhankichori",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.bizkhata.app"
+      "bundleIdentifier": "com.dhankichori.app"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#2563EB"
       },
-      "package": "com.bizkhata.app",
-      "versionCode": 7
+      "package": "com.dhankichori.app",
+      "versionCode": 8
     },
     "web": {
       "bundler": "metro",
@@ -52,7 +52,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "BizKhata uses the camera only to scan product barcodes.",
+          "cameraPermission": "Dhan Ki Chori uses the camera only to scan product barcodes.",
           "recordAudioAndroid": false
         }
       ],

@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import { syncDailyReminder } from "@/src/utils/reminders";
+import { useGate } from "@/src/hooks/useGate";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
@@ -59,6 +60,8 @@ export default function Home() {
 
   const canEdit = profile?.can_edit !== false;
   const trial = profile?.trial;
+  const { gate } = useGate();
+  const planExpired = !!profile?.subscription?.expired;
 
   const guardAdd = useCallback(
     (path: string) => {
@@ -109,13 +112,22 @@ export default function Home() {
               <Icon name="chevron-forward" size={18} color={colors.onError} />
             </Pressable>
           ) : (
-            <View style={styles.trialStrip} testID="trial-days-strip">
+            <Pressable onPress={() => router.push("/plans")} style={styles.trialStrip} testID="trial-days-strip">
               <Icon name="time-outline" size={18} color={colors.onBrandTertiary} />
-              <AppText style={styles.trialText}>
+              <AppText style={[styles.trialText, { flex: 1 }]}>
                 {trial.days_left <= 1 ? t("home.trial_last_day") : t("home.trial_days_left", { days: trial.days_left })}
               </AppText>
-            </View>
+              <Icon name="chevron-forward" size={18} color={colors.onBrandTertiary} />
+            </Pressable>
           )
+        ) : null}
+
+        {planExpired ? (
+          <Pressable onPress={() => router.push("/plans")} style={[styles.trialStrip, styles.trialEnded]} testID="plan-expired-strip">
+            <Icon name="alert-circle" size={18} color={colors.onError} />
+            <AppText style={styles.trialEndedText}>{t("plans.plan_expired_badge")}</AppText>
+            <Icon name="chevron-forward" size={18} color={colors.onError} />
+          </Pressable>
         ) : null}
 
         {/* Summary cards */}
@@ -139,8 +151,8 @@ export default function Home() {
           <ActionButton label={t("home.add_expense")} icon="remove-circle" onPress={() => guardAdd("/expense-form")} testID="home-add-expense" />
         </View>
         <View style={styles.actionRow}>
-          <ActionButton label={t("home_extra.new_bill")} icon="receipt" onPress={() => guardAdd("/bill-form")} testID="home-new-bill" />
-          <ActionButton label={t("home_extra.udhaar")} icon="people" onPress={() => router.push("/customers")} testID="home-udhaar" />
+          <ActionButton label={t("home_extra.new_bill")} icon="receipt" onPress={() => gate("bills", () => guardAdd("/bill-form"))} testID="home-new-bill" />
+          <ActionButton label={t("home_extra.udhaar")} icon="people" onPress={() => gate("udhaar", () => router.push("/customers"))} testID="home-udhaar" />
         </View>
         {(data?.udhaar_total ?? 0) > 0 ? (
           <Pressable onPress={() => router.push("/customers")} style={styles.udhaarStrip} testID="home-udhaar-strip">

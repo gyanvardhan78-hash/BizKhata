@@ -10,6 +10,7 @@ import { Button } from "@/src/components/ui/button";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
+import { formatMoney } from "@/src/utils/format";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
 
 export default function AdminHome() {
@@ -24,6 +25,8 @@ export default function AdminHome() {
     queryKey: ["admin-stats"],
     queryFn: () => api("/admin/stats"),
   });
+
+  const { data: rev } = useQuery<any>({ queryKey: ["admin-revenue"], queryFn: () => api("/admin/revenue") });
 
   const typeLabel = (ty: string) => {
     const k = `business_types.${ty}`;
@@ -98,6 +101,38 @@ export default function AdminHome() {
               </View>
             ))}
           </View>
+        </View>
+
+        {/* Revenue */}
+        <View style={styles.card} testID="admin-revenue">
+          <AppText style={styles.cardTitle}>{t("admin_rev.title")}</AppText>
+          <View style={{ flexDirection: "row", gap: spacing.md }}>
+            <View style={styles.miniStat}><AppText style={styles.statValue}>{formatMoney(rev?.revenue_this_month ?? 0)}</AppText><AppText style={styles.statLabel}>{t("admin_rev.this_month")}</AppText></View>
+            <View style={styles.miniStat}><AppText style={styles.statValue}>{formatMoney(rev?.revenue_all_time ?? 0)}</AppText><AppText style={styles.statLabel}>{t("admin_rev.all_time")}</AppText></View>
+          </View>
+          <AppText style={styles.cardTitle}>{t("admin_rev.paid")}</AppText>
+          <View style={styles.planRow}>
+            {["basic", "standard", "pro"].map((k) => (
+              <View key={k} style={styles.planChip}><AppText style={styles.planName}>{k.toUpperCase()}</AppText><AppText style={styles.planCount}>{rev?.active_by_plan?.[k] ?? 0}</AppText></View>
+            ))}
+          </View>
+          {(rev?.test_payments_total ?? 0) > 0 ? <AppText style={styles.muted}>{t("admin_rev.test")}: {formatMoney(rev.test_payments_total)}</AppText> : null}
+          {(rev?.expiring_soon ?? []).length > 0 ? (
+            <>
+              <AppText style={styles.cardTitle}>{t("admin_rev.expiring")}</AppText>
+              {rev.expiring_soon.slice(0, 6).map((u: any, i: number) => (
+                <View key={i} style={styles.trialRow}><AppText style={styles.trialName} numberOfLines={1}>{u.business}</AppText><AppText style={styles.trialDays}>{String(u.plan).toUpperCase()}</AppText></View>
+              ))}
+            </>
+          ) : null}
+          {(rev?.recent ?? []).length === 0 ? <AppText style={styles.muted}>{t("admin_rev.none")}</AppText> : (
+            <>
+              <AppText style={styles.cardTitle}>{t("admin_rev.recent")}</AppText>
+              {rev.recent.slice(0, 5).map((p: any, i: number) => (
+                <View key={i} style={styles.trialRow}><AppText style={styles.trialName}>{String(p.plan).toUpperCase()} · {p.months}m{p.mode === "test" ? " (test)" : ""}</AppText><AppText style={styles.trialDays}>{formatMoney(p.amount)}</AppText></View>
+              ))}
+            </>
+          )}
         </View>
 
         {/* Trial users */}

@@ -71,7 +71,7 @@ export default function MonthlyReport() {
   const doPdf = async () => {
     if (!r) return;
     setBusy("pdf");
-    try { await shareMonthlyPdf(r, profile?.business?.name ?? "BizKhata", t); } catch { toast.show(t("mr.export_failed"), "error"); } finally { setBusy(null); }
+    try { await shareMonthlyPdf(r, profile?.business?.name ?? "Dhan Ki Chori", t); } catch { toast.show(t("mr.export_failed"), "error"); } finally { setBusy(null); }
   };
   const doXlsx = async () => {
     setBusy("xlsx");
