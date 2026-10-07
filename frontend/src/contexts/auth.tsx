@@ -21,6 +21,7 @@ type AuthContextValue = {
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  signInWithPhone: (phone: string, code: string) => Promise<void>;
   exchangeCode: (code: string) => Promise<boolean>;
   signOut: () => Promise<void>;
 };
@@ -98,6 +99,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applySession],
   );
 
+  const signInWithPhone = useCallback(
+    async (phone: string, code: string) => {
+      await applySession(await api<SessionRes>("/auth/phone/verify", { method: "POST", body: { phone, code: code.trim() } }));
+    },
+    [applySession],
+  );
+
   // Google opens in the phone's secure browser. Our backend finishes the sign-in and sends the browser
   // back to the app with a one-time code (never the login token itself).
   const signInWithGoogle = useCallback(async () => {
@@ -133,7 +141,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, signInWithEmail, registerWithEmail, signInWithGoogle, exchangeCode, signOut }}>
+    <AuthContext.Provider value={{ user, loading, signInWithEmail, registerWithEmail, signInWithGoogle, signInWithPhone, exchangeCode, signOut }}>
       {children}
     </AuthContext.Provider>
   );

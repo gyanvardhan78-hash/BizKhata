@@ -12,6 +12,7 @@ import { ErrorBoundary } from "@/src/components/error-boundary";
 import { queryClient } from "@/src/query-client";
 import { I18nProvider, useI18n } from "@/src/i18n";
 import { AuthProvider, useAuth } from "@/src/contexts/auth";
+import { useIntroSeen } from "@/src/intro/seen";
 import { ToastProvider } from "@/src/components/ui/toast";
 import { ConfirmProvider } from "@/src/components/ui/confirm";
 import { useProfile } from "@/src/hooks/useProfile";
@@ -40,6 +41,7 @@ function RootNavigator() {
   const { data: profile, isLoading: profileLoading } = useProfile(!!user);
   const segments = useSegments();
   const router = useRouter();
+  const introSeen = useIntroSeen();
 
   // Apply the user's saved language from their business profile on login.
   useEffect(() => {
@@ -48,10 +50,15 @@ function RootNavigator() {
   }, [profile?.business?.language, setLang]);
 
   useEffect(() => {
-    if (loading || !i18nReady) return;
+    if (loading || !i18nReady || introSeen === null) return;
     const group = segments[0] as string | undefined;
 
     if (!user) {
+      // first launch, before anyone has logged in: play the intro once
+      if (introSeen === false) {
+        if (group !== "intro") router.replace("/intro");
+        return;
+      }
       const open = ["login", "legal", "auth-callback", "forgot-password", "about"];
       if (!group || !open.includes(group)) router.replace("/login");
       return;
@@ -70,11 +77,11 @@ function RootNavigator() {
     if (group === "login" || group === "onboarding" || group === "auth-callback" || group === "forgot-password" || group === undefined) {
       router.replace("/(tabs)");
     }
-  }, [user, loading, i18nReady, profile, profileLoading, segments, router]);
+  }, [user, loading, i18nReady, introSeen, profile, profileLoading, segments, router]);
 
   // The loading screen is drawn ON TOP of the navigation. It used to replace the navigation, which rebuilt
   // it after login and left duplicate login screens behind (the "login twice" bug).
-  const showSplash = loading || !i18nReady || (!!user && profileLoading);
+  const showSplash = loading || !i18nReady || introSeen === null || (!!user && profileLoading);
 
   return (
     <View style={{ flex: 1 }}>

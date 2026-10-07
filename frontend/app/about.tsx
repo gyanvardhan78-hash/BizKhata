@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/src/components/ui/text";
 import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
+import { AppLogo } from "@/src/components/logo";
 import { BUILD_LABEL } from "@/src/buildInfo";
 import { DEVELOPER_NAME, SUPPORT_EMAIL } from "@/src/config";
 import { useI18n } from "@/src/i18n";
@@ -23,7 +24,7 @@ export default function About() {
     <View style={styles.root}>
       <ScreenHeader title={t("about.title")} showBack />
       <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]} showsVerticalScrollIndicator={false}>
-        <View style={styles.logo}><AppText style={styles.rupee}>₹</AppText></View>
+        <AppLogo size={96} />
         <AppText style={styles.app}>{t("common.appName")}</AppText>
         <AppText style={styles.tagline}>{t("about.tagline")}</AppText>
 

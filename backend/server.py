@@ -4,7 +4,8 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
-from auth_helpers import hash_password, verify_password, hash_code, smtp_configured, send_email
+from auth_helpers import (hash_password, verify_password, hash_code, smtp_configured, send_email,
+                          normalize_phone, phone_test_numbers, phone_login_enabled, send_sms_otp)
 from payments_config import (public_razorpay_status, get_razorpay_config, razorpay_request, RazorpayError,
                              verify_payment_link_signature, verify_webhook_signature)
 import os
@@ -188,7 +189,7 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
 
 
 def is_owner_user(user: dict) -> bool:
-    return (user.get("email", "").strip().lower() == OWNER_EMAIL) or user.get("role") == "owner"
+    return ((user.get("email") or "").strip().lower() == OWNER_EMAIL) or user.get("role") == "owner"
 
 
 async def require_owner(user: dict = Depends(get_current_user)) -> dict:
@@ -629,7 +630,7 @@ async def register_failure(email: str):
 # --- public info the login screen needs ---
 @api_router.get("/auth/config")
 async def auth_config():
-    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": False}
+    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": phone_login_enabled()}
 
 
 # --- email + password ---
@@ -703,6 +704,74 @@ async def auth_reset(payload: ResetIn):
     await db.password_resets.delete_one({"email": email})
     await db.login_attempts.delete_one({"email": email})
     return {"ok": True}
+
+
+# --- phone number + OTP ---
+OTP_MINUTES = 5
+OTP_MAX_ATTEMPTS = 5
+OTP_RESEND_SECONDS = 30
+OTP_MAX_PER_HOUR = 3
+
+
+class PhoneSendIn(BaseModel):
+    phone: str
+
+
+class PhoneVerifyIn(BaseModel):
+    phone: str
+    code: str
+
+
+@api_router.post("/auth/phone/send")
+async def phone_send(payload: PhoneSendIn):
+    if not phone_login_enabled():
+        raise HTTPException(status_code=503, detail="phone_not_configured")
+    phone = normalize_phone(payload.phone)
+    if not phone:
+        raise HTTPException(status_code=400, detail="invalid_phone")
+    now = now_utc()
+    rec = await db.phone_otps.find_one({"phone": phone}, {"_id": 0}) or {}
+    sent_log = [ensure_aware(t) for t in rec.get("sent_at", []) if ensure_aware(t) > now - timedelta(hours=1)]
+    if sent_log and (now - max(sent_log)).total_seconds() < OTP_RESEND_SECONDS:
+        raise HTTPException(status_code=429, detail="wait_before_resend")
+    if len(sent_log) >= OTP_MAX_PER_HOUR:
+        raise HTTPException(status_code=429, detail="too_many_otps")
+    test_codes = phone_test_numbers()
+    code = test_codes.get(phone) or f"{secrets.randbelow(1000000):06d}"
+    if phone not in test_codes:
+        try:
+            await send_sms_otp(phone, code)
+        except Exception as e:
+            logger.error("SMS failed: %s", e)
+            raise HTTPException(status_code=502, detail="sms_failed")
+    await db.phone_otps.update_one(
+        {"phone": phone},
+        {"$set": {"code_hash": hash_code(code), "attempts": 0, "expires_at": now + timedelta(minutes=OTP_MINUTES),
+                  "sent_at": sent_log + [now]}}, upsert=True)
+    return {"ok": True, "resend_in": OTP_RESEND_SECONDS}
+
+
+@api_router.post("/auth/phone/verify")
+async def phone_verify(payload: PhoneVerifyIn):
+    phone = normalize_phone(payload.phone)
+    if not phone:
+        raise HTTPException(status_code=400, detail="invalid_phone")
+    rec = await db.phone_otps.find_one({"phone": phone}, {"_id": 0})
+    if (not rec or not rec.get("code_hash") or ensure_aware(rec["expires_at"]) < now_utc()
+            or rec.get("attempts", 0) >= OTP_MAX_ATTEMPTS):
+        raise HTTPException(status_code=400, detail="invalid_code")
+    if not hmac.compare_digest(rec["code_hash"], hash_code(payload.code.strip())):
+        await db.phone_otps.update_one({"phone": phone}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=400, detail="invalid_code")
+    # right code: it can never be used again (the send log stays so the hourly limit still counts)
+    await db.phone_otps.update_one({"phone": phone}, {"$unset": {"code_hash": ""}})
+    user = await db.users.find_one({"phone": phone}, {"_id": 0})
+    if not user:
+        user = {"user_id": new_id("user"), "phone": phone, "name": f"+{phone[:2]} {phone[2:]}", "picture": None,
+                "role": "customer", "phone_verified": True, "created_at": now_utc().isoformat()}
+        await db.users.insert_one(dict(user))
+    token = await create_session(user["user_id"])
+    return {"session_token": token, "user": public_user(user)}
 
 
 # --- Google sign-in (our own Google project; the browser flow runs through this backend) ---
@@ -811,7 +880,7 @@ async def auth_exchange(payload: ExchangeIn):
 
 def public_user(user: dict) -> dict:
     return {
-        "user_id": user["user_id"], "email": user["email"], "name": user.get("name"),
+        "user_id": user["user_id"], "email": user.get("email"), "phone": user.get("phone"), "name": user.get("name"),
         "picture": user.get("picture"), "role": "owner" if is_owner_user(user) else "customer",
         "is_owner": is_owner_user(user),
     }
@@ -2147,7 +2216,7 @@ async def create_payment_link(payload: CreatePaymentIn, request: Request, user: 
         "amount": amount * 100, "currency": "INR", "accept_partial": False,
         "reference_id": pay_id,
         "description": f"{APP_NAME} {PLANS[payload.plan]['label']} plan - {payload.months} month(s)",
-        "customer": {"name": (biz.get("name") or user.get("name") or "Customer")[:50], "email": user.get("email")},
+        "customer": {k: v for k, v in {"name": (biz.get("name") or user.get("name") or "Customer")[:50], "email": user.get("email")}.items() if v},
         "notify": {"sms": False, "email": False}, "reminder_enable": False,
         "callback_url": f"{public_base_url(request)}/api/payments/callback", "callback_method": "get",
         "expire_by": int((now_utc() + timedelta(hours=2)).timestamp()),
@@ -2319,7 +2388,7 @@ async def admin_users(owner: dict = Depends(require_owner)):
         ti = trial_info(b)
         result.append({
             "user_id": b["user_id"], "business_name": b.get("name"), "type": b.get("type"),
-            "email": u.get("email"), "created_at": b.get("created_at"), "plan": b.get("plan", "trial"),
+            "email": u.get("email") or u.get("phone"), "created_at": b.get("created_at"), "plan": b.get("plan", "trial"),
             "trial_end": ti["trial_end"], "days_left": ti["days_left"], "expired": ti["expired"],
             "last_active": b.get("last_active"),
         })
@@ -2367,7 +2436,15 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup():
-    await db.users.create_index("email", unique=True)
+    # email/phone are optional (a phone-only user has no email), so uniqueness only applies when present
+    try:
+        await db.users.drop_index("email_1")
+    except Exception:
+        pass
+    await db.users.create_index("email", unique=True, name="email_unique_partial",
+                                partialFilterExpression={"email": {"$type": "string"}})
+    await db.users.create_index("phone", unique=True, name="phone_unique_partial",
+                                partialFilterExpression={"phone": {"$type": "string"}})
     await db.users.create_index("user_id", unique=True)
     await db.user_sessions.create_index("session_token", unique=True)
     await db.user_sessions.create_index("user_id")

@@ -49,3 +49,24 @@ sending service (for example Brevo or Resend) by changing only these variables.
 ## C. Existing users
 People who used Google before (through Emergent) keep their data: signing in with the same Google email opens
 the same account.
+
+## D. Phone-number login (OTP)
+Phone login is built, and it stays hidden in the app until one of these is set on Render.
+
+**Free testing (no SMS, no cost):** add `PHONE_TEST_NUMBERS` = `9999900001:123456` (you can list several, separated
+by commas). Those numbers always get that fixed code, so you can test the whole flow. Use numbers you control, and
+remove this variable before you launch, because anyone who knows a test number and code can log in as it.
+
+**Real SMS:** every Indian OTP SMS must go through an SMS company and be registered under TRAI's DLT rules.
+This costs money (roughly 15 to 25 paise per SMS) and needs business paperwork, which may need an adult or a
+registered business. Steps with MSG91 (one of the common choices):
+1. Create an MSG91 account and complete KYC.
+2. Register your business and a **sender ID** and an **OTP template** on a DLT portal (MSG91 guides you; approval can take days).
+3. In MSG91, create an **OTP template**, copy its **Template ID** and your **Auth Key**.
+4. On Render add `SMS_PROVIDER` = `msg91`, `MSG91_AUTH_KEY` = your key, `MSG91_TEMPLATE_ID` = the template id. Redeploy.
+5. `/api/auth/config` will show `"phone": true`.
+The MSG91 request is written from their documented OTP format. Test it with one real SMS before you rely on it,
+and tell me if their response format differs.
+
+Limits already built in: a code works for 5 minutes, 5 wrong tries burn it, one SMS per 30 seconds, at most 3 per hour per number.
+My advice: launch with Email + Google first. Add phone login later, when paperwork and a small SMS budget are ready.

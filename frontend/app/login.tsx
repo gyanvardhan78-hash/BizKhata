@@ -11,6 +11,7 @@ import { Button } from "@/src/components/ui/button";
 import { Icon } from "@/src/components/ui/icon";
 import { Input } from "@/src/components/ui/input";
 import { api } from "@/src/api/client";
+import { PhoneLogin } from "@/src/components/phone-login";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, radius, shadow1, spacing } from "@/src/theme";
@@ -23,8 +24,9 @@ export default function Login() {
   const { t, lang, setLang } = useI18n();
   const { signInWithEmail, registerWithEmail, signInWithGoogle } = useAuth();
   const router = useRouter();
-  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ google: boolean; email_reset: boolean }>("/auth/config"), retry: 1 });
+  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ google: boolean; email_reset: boolean; phone: boolean }>("/auth/config"), retry: 1 });
   const [mode, setMode] = useState<"login" | "signup">("login");
+  const [method, setMethod] = useState<"email" | "phone">("email");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -96,6 +98,10 @@ export default function Login() {
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]}
         showsVerticalScrollIndicator={false}
       >
+        {method === "phone" ? (
+          <PhoneLogin />
+        ) : (
+          <>
         <View style={styles.tabs}>
           <Pressable style={[styles.tab, mode === "login" && styles.tabOn]} onPress={() => { setMode("login"); setError(""); }} testID="login-tab-login">
             <AppText style={[styles.tabText, mode === "login" && styles.tabTextOn]}>{t("auth.title_login")}</AppText>
@@ -117,6 +123,13 @@ export default function Login() {
         {mode === "login" ? (
           <Pressable onPress={() => router.push("/forgot-password")} style={{ alignSelf: "center" }} testID="auth-forgot">
             <AppText style={styles.legalLink}>{t("auth.forgot")}</AppText>
+          </Pressable>
+        ) : null}
+          </>
+        )}
+        {cfg?.phone ? (
+          <Pressable onPress={() => setMethod(method === "phone" ? "email" : "phone")} style={{ alignSelf: "center" }} testID="login-toggle-method">
+            <AppText style={styles.legalLink}>{method === "phone" ? t("phone.use_email") : t("phone.use_phone")}</AppText>
           </Pressable>
         ) : null}
         {cfg?.google ? (

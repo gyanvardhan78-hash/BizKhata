@@ -2,7 +2,7 @@
   "expo": {
     "name": "Dhan Rakshak",
     "slug": "dhan-rakshak",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dhanrakshak",
@@ -17,7 +17,7 @@
         "backgroundColor": "#2563EB"
       },
       "package": "com.dhanrakshak.app",
-      "versionCode": 9
+      "versionCode": 10
     },
     "web": {
       "bundler": "metro",

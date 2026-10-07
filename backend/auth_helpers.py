@@ -1,5 +1,6 @@
 """Password hashing and e-mail sending using only Python's standard library (no new packages)."""
 import asyncio
+import httpx
 import hashlib
 import hmac
 import os
@@ -58,3 +59,68 @@ def _send_sync(to: str, subject: str, body: str) -> None:
 
 async def send_email(to: str, subject: str, body: str) -> None:
     await asyncio.to_thread(_send_sync, to, subject, body)
+
+
+# ---------------------------------------------------------------------------
+# Phone OTP (India, 10-digit mobile numbers)
+# ---------------------------------------------------------------------------
+import re as _re
+
+
+def normalize_phone(raw: str):
+    """'98765 43210', '+91 98765-43210', '09876543210' -> '919876543210'. Returns None if it is not a valid Indian mobile."""
+    digits = _re.sub(r"\D", "", raw or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10 and digits[0] in "6789":
+        return "91" + digits
+    return None
+
+
+def phone_test_numbers() -> dict:
+    """PHONE_TEST_NUMBERS="9999900001:123456,9999900002:654321" -> fixed codes for chosen numbers (free testing, no SMS)."""
+    out = {}
+    for part in (os.environ.get("PHONE_TEST_NUMBERS") or "").split(","):
+        if ":" in part:
+            num, code = part.split(":", 1)
+            n = normalize_phone(num.strip())
+            if n and code.strip().isdigit():
+                out[n] = code.strip()
+    return out
+
+
+def sms_provider() -> str:
+    p = (os.environ.get("SMS_PROVIDER") or "").strip().lower()
+    if p == "msg91" and os.environ.get("MSG91_AUTH_KEY") and os.environ.get("MSG91_TEMPLATE_ID"):
+        return "msg91"
+    return ""
+
+
+def phone_login_enabled() -> bool:
+    return bool(sms_provider() or phone_test_numbers())
+
+
+async def send_sms_otp(phone: str, code: str) -> None:
+    """Sends the OTP through the configured SMS company. Raises if the company refuses.
+    MSG91 'OTP' API (https://docs.msg91.com). Written from MSG91's documented request format; test it in
+    your MSG91 account before relying on it."""
+    provider = sms_provider()
+    if provider != "msg91":
+        raise RuntimeError("no_sms_provider")
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.post(
+            "https://control.msg91.com/api/v5/otp",
+            params={"template_id": os.environ["MSG91_TEMPLATE_ID"], "mobile": phone,
+                    "authkey": os.environ["MSG91_AUTH_KEY"], "otp": code},
+            json={},
+            headers={"Content-Type": "application/json"},
+        )
+    body = {}
+    try:
+        body = r.json()
+    except Exception:
+        pass
+    if r.status_code >= 400 or str(body.get("type", "")).lower() == "error":
+        raise RuntimeError(f"sms_failed:{r.status_code}")

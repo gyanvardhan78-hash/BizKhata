@@ -612,7 +612,7 @@
     "reset_btn": "Reset password",
     "reset_done": "Password changed. Please log in.",
     "err_code": "That code is wrong or has expired.",
-    "err_email_off": "Password reset by email is not available yet. Please sign in with Google.",
+    "err_email_off": "Password reset by email is not available right now. Please try again later.",
     "code_sent": "If this email has an account, a code is on its way.",
     "back_login": "Back to login",
     "about_link": "About the app and developer"
@@ -628,5 +628,32 @@
     "contact": "Contact support",
     "legal": "Legal",
     "thanks": "Thank you for using {app}."
+  },
+  "phone": {
+    "use_phone": "Use phone number",
+    "use_email": "Use email instead",
+    "number": "Mobile number",
+    "send": "Send OTP",
+    "sent_to": "Enter the 6-digit OTP sent to +91 {phone}",
+    "otp": "OTP",
+    "verify": "Verify and continue",
+    "resend_in": "Resend in {n}s",
+    "resend": "Resend OTP",
+    "change": "Change number",
+    "err_invalid": "Enter a valid 10-digit mobile number.",
+    "err_wait": "Please wait a little before asking again.",
+    "err_many": "Too many OTP requests. Try again in an hour.",
+    "err_sms": "Could not send the OTP. Please try again.",
+    "err_code": "Wrong or expired OTP.",
+    "prefix": "+91"
+  },
+  "intro": {
+    "skip": "Skip",
+    "cap1": "Your hard-earned money keeps slipping away…",
+    "cap2": "A shopkeeper holds on with all his strength. His friend holds his leg.",
+    "cap3": "The man at the top has a rope… and only pretends to help.",
+    "bubble": "Hold on!!",
+    "tagline": "Protect every rupee of your shop.",
+    "start": "Get started"
   }
 }
