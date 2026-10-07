@@ -111,7 +111,7 @@ check("callback with bad signature rejected", "could not be verified" in bad.tex
 unpaid = c.get("/api/payments/callback?" + q(razorpay_payment_id="pay_x", razorpay_payment_link_id=lid3, razorpay_payment_link_reference_id=pid3, razorpay_payment_link_status="cancelled", razorpay_signature=sig(lid3, pid3, "cancelled", "pay_x")))
 check("callback with non-paid status does not activate", "not completed" in unpaid.text and G("/profile", H2).json()["plan"] == "trial")
 good = c.get("/api/payments/callback?" + q(razorpay_payment_id="pay_x", razorpay_payment_link_id=lid3, razorpay_payment_link_reference_id=pid3, razorpay_payment_link_status="paid", razorpay_signature=sig(lid3, pid3, "paid", "pay_x")))
-check("valid callback activates basic + returns deep link", "Payment successful" in good.text and "dhankichori://payment-result" in good.text and G("/profile", H2).json()["plan"] == "basic")
+check("valid callback activates basic + returns deep link", "Payment successful" in good.text and "dhanrakshak://payment-result" in good.text and G("/profile", H2).json()["plan"] == "basic")
 
 # ---------- webhook ----------
 d4 = P("/payments/create-link", {"plan": "standard", "months": 1}, H2).json()

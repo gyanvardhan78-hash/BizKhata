@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
+from auth_helpers import hash_password, verify_password, hash_code, smtp_configured, send_email
 from payments_config import (public_razorpay_status, get_razorpay_config, razorpay_request, RazorpayError,
                              verify_payment_link_signature, verify_webhook_signature)
 import os
@@ -12,12 +13,15 @@ import csv
 import logging
 import calendar
 import base64
+import hmac
 import re
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 import uuid
+import secrets
+from urllib.parse import urlencode, quote
 from pathlib import Path
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import List, Optional, Literal
 from datetime import datetime, timezone, timedelta, date
 
@@ -30,7 +34,6 @@ client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
 OWNER_EMAIL = os.environ.get('OWNER_EMAIL', '').strip().lower()
-EMERGENT_AUTH_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
 
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
@@ -42,8 +45,8 @@ logger = logging.getLogger(__name__)
 # Plan / feature-flag config. Central map so features can be locked later
 # without rewriting screens. V1: trial == full Basic.
 # ---------------------------------------------------------------------------
-APP_NAME = "Dhan Ki Chori"
-APP_SCHEME = "dhankichori"
+APP_NAME = "Dhan Rakshak"
+APP_SCHEME = "dhanrakshak"
 
 BASIC_FEATURES = ["sales", "expenses", "inventory", "reports", "export"]
 STANDARD_FEATURES = BASIC_FEATURES + ["bills", "udhaar", "cashflow", "suppliers", "monthly_reports", "excel_export", "barcode"]
@@ -267,10 +270,6 @@ def resolve_range(filter: str, frm: Optional[str], to: Optional[str]) -> tuple[s
 # ---------------------------------------------------------------------------
 # Pydantic payload models
 # ---------------------------------------------------------------------------
-class SessionIn(BaseModel):
-    session_id: str
-
-
 class OnboardingIn(BaseModel):
     name: str
     type: str
@@ -535,42 +534,279 @@ class ExtendTrialIn(BaseModel):
 # ---------------------------------------------------------------------------
 # AUTH ROUTES
 # ---------------------------------------------------------------------------
-@api_router.post("/auth/session")
-async def auth_session(payload: SessionIn):
-    import httpx
-    async with httpx.AsyncClient(timeout=30) as http:
-        resp = await http.get(EMERGENT_AUTH_URL, headers={"X-Session-ID": payload.session_id})
-    if resp.status_code != 200:
-        raise HTTPException(status_code=401, detail="Invalid session")
-    data = resp.json()
-    email = (data.get("email") or "").strip().lower()
-    name = data.get("name") or email.split("@")[0]
-    picture = data.get("picture")
-    session_token = data.get("session_token")
-    if not email or not session_token:
-        raise HTTPException(status_code=401, detail="Invalid session data")
+# --- helpers ---
+SESSION_DAYS = 30
+RESET_MINUTES = 15
+MAX_LOGIN_FAILS = 5
+LOCK_MINUTES = 15
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
+
+class RegisterIn(BaseModel):
+    name: str
+    email: EmailStr
+    password: str
+
+    @field_validator("name")
+    @classmethod
+    def name_ok(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("Name required")
+        return v[:80]
+
+    @field_validator("password")
+    @classmethod
+    def pw_ok(cls, v):
+        if len(v or "") < 8 or len(v) > 128:
+            raise ValueError("Password must be 8 to 128 characters")
+        return v
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    email: EmailStr
+    code: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def pw_ok(cls, v):
+        if len(v or "") < 8 or len(v) > 128:
+            raise ValueError("Password must be 8 to 128 characters")
+        return v
+
+
+class ExchangeIn(BaseModel):
+    code: str
+
+
+def google_config() -> dict:
+    return {"client_id": (os.environ.get("GOOGLE_CLIENT_ID") or "").strip(),
+            "client_secret": (os.environ.get("GOOGLE_CLIENT_SECRET") or "").strip()}
+
+
+def google_configured() -> bool:
+    c = google_config()
+    return bool(c["client_id"] and c["client_secret"])
+
+
+async def create_session(user_id: str) -> str:
+    token = secrets.token_urlsafe(32)
+    await db.user_sessions.insert_one({"session_token": token, "user_id": user_id,
+                                       "created_at": now_utc(), "expires_at": now_utc() + timedelta(days=SESSION_DAYS)})
+    return token
+
+
+def is_owner_email(email: str) -> bool:
+    return (email or "").strip().lower() == OWNER_EMAIL
+
+
+async def check_lock(email: str):
+    rec = await db.login_attempts.find_one({"email": email}, {"_id": 0})
+    if rec and rec.get("locked_until") and ensure_aware(rec["locked_until"]) > now_utc():
+        raise HTTPException(status_code=429, detail="too_many_attempts")
+
+
+async def register_failure(email: str):
+    rec = await db.login_attempts.find_one_and_update(
+        {"email": email}, {"$inc": {"count": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
+    if rec.get("count", 0) >= MAX_LOGIN_FAILS:
+        await db.login_attempts.update_one({"email": email},
+                                           {"$set": {"locked_until": now_utc() + timedelta(minutes=LOCK_MINUTES), "count": 0}})
+
+
+# --- public info the login screen needs ---
+@api_router.get("/auth/config")
+async def auth_config():
+    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": False}
+
+
+# --- email + password ---
+@api_router.post("/auth/register")
+async def auth_register(payload: RegisterIn):
+    email = payload.email.lower()
+    if is_owner_email(email):
+        # the admin account may only be opened through Google, never with a password anyone could set
+        raise HTTPException(status_code=403, detail="owner_must_use_google")
+    if await db.users.find_one({"email": email}, {"_id": 0, "user_id": 1}):
+        raise HTTPException(status_code=400, detail="email_exists")
+    user = {"user_id": new_id("user"), "email": email, "name": payload.name, "picture": None, "role": "customer",
+            "password_hash": hash_password(payload.password), "email_verified": False,
+            "created_at": now_utc().isoformat()}
+    await db.users.insert_one(dict(user))
+    token = await create_session(user["user_id"])
+    return {"session_token": token, "user": public_user(user)}
+
+
+@api_router.post("/auth/login")
+async def auth_login(payload: LoginIn):
+    email = payload.email.lower()
+    if is_owner_email(email):
+        raise HTTPException(status_code=403, detail="owner_must_use_google")
+    await check_lock(email)
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
+        await register_failure(email)
+        raise HTTPException(status_code=401, detail="invalid_credentials")
+    await db.login_attempts.delete_one({"email": email})
+    token = await create_session(user["user_id"])
+    return {"session_token": token, "user": public_user(user)}
+
+
+@api_router.post("/auth/forgot")
+async def auth_forgot(payload: ForgotIn):
+    if not smtp_configured():
+        raise HTTPException(status_code=503, detail="email_not_configured")
+    email = payload.email.lower()
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if user and user.get("password_hash") and not is_owner_email(email):
+        code = f"{secrets.randbelow(1000000):06d}"
+        await db.password_resets.update_one(
+            {"email": email},
+            {"$set": {"code_hash": hash_code(code), "attempts": 0,
+                      "expires_at": now_utc() + timedelta(minutes=RESET_MINUTES)}}, upsert=True)
+        try:
+            await send_email(email, f"{APP_NAME}: your password reset code",
+                             f"Your {APP_NAME} password reset code is {code}\n\nIt works for {RESET_MINUTES} minutes. "
+                             f"If you did not ask for this, ignore this email.")
+        except Exception as e:  # never reveal details to the caller
+            logger.error("Reset email failed: %s", e)
+    return {"ok": True}   # same answer whether or not the account exists
+
+
+@api_router.post("/auth/reset")
+async def auth_reset(payload: ResetIn):
+    email = payload.email.lower()
+    rec = await db.password_resets.find_one({"email": email}, {"_id": 0})
+    if not rec or ensure_aware(rec["expires_at"]) < now_utc() or rec.get("attempts", 0) >= 5:
+        raise HTTPException(status_code=400, detail="invalid_code")
+    if not hmac.compare_digest(rec["code_hash"], hash_code(payload.code.strip())):
+        await db.password_resets.update_one({"email": email}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=400, detail="invalid_code")
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if not user or is_owner_email(email):
+        raise HTTPException(status_code=400, detail="invalid_code")
+    await db.users.update_one({"user_id": user["user_id"]},
+                              {"$set": {"password_hash": hash_password(payload.new_password), "email_verified": True}})
+    await db.user_sessions.delete_many({"user_id": user["user_id"]})   # sign out everywhere
+    await db.password_resets.delete_one({"email": email})
+    await db.login_attempts.delete_one({"email": email})
+    return {"ok": True}
+
+
+# --- Google sign-in (our own Google project; the browser flow runs through this backend) ---
+async def google_exchange_code(code: str, redirect_uri: str) -> dict:
+    import httpx
+    c = google_config()
+    async with httpx.AsyncClient(timeout=20) as http:
+        r = await http.post(GOOGLE_TOKEN_URL, data={"code": code, "client_id": c["client_id"],
+                            "client_secret": c["client_secret"], "redirect_uri": redirect_uri,
+                            "grant_type": "authorization_code"})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="google_exchange_failed")
+    return r.json()
+
+
+async def google_verify_id_token(id_token: str) -> dict:
+    import httpx
+    async with httpx.AsyncClient(timeout=20) as http:
+        r = await http.get(GOOGLE_TOKENINFO_URL, params={"id_token": id_token})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="google_token_invalid")
+    info = r.json()
+    if info.get("aud") != google_config()["client_id"] or info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="google_token_invalid")
+    if str(info.get("email_verified")).lower() != "true" or not info.get("email"):
+        raise HTTPException(status_code=401, detail="google_email_unverified")
+    return info
+
+
+def app_redirect_ok(url: str) -> bool:
+    return bool(url) and url.startswith(f"{APP_SCHEME}://")
+
+
+def _page(ok: bool, message: str, link: str) -> HTMLResponse:
+    color = "#16A34A" if ok else "#DC2626"
+    safe = link.replace('"', "%22")
+    return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{APP_NAME}</title><style>body{{font-family:Arial,sans-serif;text-align:center;padding:48px 24px;color:#0F172A}}h1{{color:{color}}}
+a{{display:inline-block;margin-top:24px;background:#2563EB;color:#fff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:700}}</style></head>
+<body><h1>{message}</h1><a href="{safe}">Open {APP_NAME}</a><script>setTimeout(function(){{window.location.href="{safe}";}},300);</script></body></html>""")
+
+
+@api_router.get("/auth/google/start")
+async def google_start(request: Request, redirect: str = Query(...)):
+    if not google_configured():
+        raise HTTPException(status_code=503, detail="google_not_configured")
+    if not app_redirect_ok(redirect):
+        raise HTTPException(status_code=400, detail="bad_redirect")
+    state = secrets.token_urlsafe(24)
+    await db.oauth_states.insert_one({"state": state, "redirect": redirect, "expires_at": now_utc() + timedelta(minutes=10)})
+    cb = f"{public_base_url(request)}/api/auth/google/callback"
+    qs = urlencode({"client_id": google_config()["client_id"], "redirect_uri": cb, "response_type": "code",
+                    "scope": "openid email profile", "state": state, "prompt": "select_account"})
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(f"{GOOGLE_AUTH_URL}?{qs}")
+
+
+@api_router.get("/auth/google/callback")
+async def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    rec = await db.oauth_states.find_one_and_delete({"state": state}, projection={"_id": 0}) if state else None
+    if not rec or ensure_aware(rec["expires_at"]) < now_utc():
+        return _page(False, "Sign-in expired. Please try again.", f"{APP_SCHEME}://auth-callback?error=expired")
+    back = rec["redirect"]
+    sep = "&" if "?" in back else "?"
+    if error or not code:
+        return _page(False, "Sign-in was cancelled.", f"{back}{sep}error=cancelled")
+    try:
+        tokens = await google_exchange_code(code, f"{public_base_url(request)}/api/auth/google/callback")
+        info = await google_verify_id_token(tokens.get("id_token", ""))
+    except HTTPException:
+        return _page(False, "Google sign-in failed.", f"{back}{sep}error=failed")
+    email = info["email"].strip().lower()
+    name = info.get("name") or email.split("@")[0]
+    role = "owner" if is_owner_email(email) else "customer"
     existing = await db.users.find_one({"email": email}, {"_id": 0})
-    role = "owner" if email == OWNER_EMAIL else "customer"
     if existing:
         user_id = existing["user_id"]
-        await db.users.update_one({"user_id": user_id},
-                                  {"$set": {"name": name, "picture": picture, "role": role}})
-        user = {**existing, "name": name, "picture": picture, "role": role}
+        upd = {"name": name, "picture": info.get("picture"), "role": role, "email_verified": True}
+        if existing.get("password_hash") and not existing.get("email_verified"):
+            # Someone may have signed up with this address before its real owner. The real owner proved
+            # the address through Google, so the unproven password is removed and old sessions end.
+            await db.users.update_one({"user_id": user_id}, {"$unset": {"password_hash": ""}})
+            await db.user_sessions.delete_many({"user_id": user_id})
+        await db.users.update_one({"user_id": user_id}, {"$set": upd})
     else:
         user_id = new_id("user")
-        user = {"user_id": user_id, "email": email, "name": name,
-                "picture": picture, "role": role, "created_at": now_utc().isoformat()}
-        await db.users.insert_one(dict(user))
+        await db.users.insert_one({"user_id": user_id, "email": email, "name": name, "picture": info.get("picture"),
+                                   "role": role, "email_verified": True, "created_at": now_utc().isoformat()})
+    one_time = secrets.token_urlsafe(24)
+    await db.login_codes.insert_one({"code_hash": hash_code(one_time), "user_id": user_id,
+                                     "expires_at": now_utc() + timedelta(minutes=2)})
+    return _page(True, "Signed in", f"{back}{sep}code={quote(one_time)}")
 
-    await db.user_sessions.insert_one({
-        "session_token": session_token,
-        "user_id": user_id,
-        "created_at": now_utc(),
-        "expires_at": now_utc() + timedelta(days=7),
-    })
-    user.pop("_id", None)
-    return {"session_token": session_token, "user": user}
+
+@api_router.post("/auth/exchange")
+async def auth_exchange(payload: ExchangeIn):
+    rec = await db.login_codes.find_one_and_delete({"code_hash": hash_code(payload.code.strip())}, projection={"_id": 0})
+    if not rec or ensure_aware(rec["expires_at"]) < now_utc():
+        raise HTTPException(status_code=401, detail="invalid_code")
+    user = await db.users.find_one({"user_id": rec["user_id"]}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="invalid_code")
+    token = await create_session(user["user_id"])
+    return {"session_token": token, "user": public_user(user)}
 
 
 def public_user(user: dict) -> dict:
@@ -1819,7 +2055,7 @@ async def monthly_export(month: str = Query(...), user: dict = Depends(require_f
         ("Cash flow", [["Date", "Money in", "Money out"]] + [[d["date"], d["in"], d["out"]] for d in cf["series"]]),
     ]
     data = make_xlsx(sheets)
-    return {"filename": f"DhanKiChori-{month}.xlsx", "content_base64": base64.b64encode(data).decode("ascii")}
+    return {"filename": f"DhanRakshak-{month}.xlsx", "content_base64": base64.b64encode(data).decode("ascii")}
 
 
 # ---- alerts ----

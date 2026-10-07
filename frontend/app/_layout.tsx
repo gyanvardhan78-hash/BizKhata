@@ -19,10 +19,15 @@ import { useTheme } from "@/src/theme";
 
 LogBox.ignoreAllLogs(true);
 
-function Splash() {
+function Splash({ overlay }: { overlay?: boolean }) {
   const { colors } = useTheme();
   return (
-    <View style={{ flex: 1, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }}>
+    <View
+      style={[
+        { flex: 1, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" },
+        overlay ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 } : null,
+      ]}
+    >
       <ActivityIndicator size="large" color={colors.brandPrimary} />
     </View>
   );
@@ -47,13 +52,14 @@ function RootNavigator() {
     const group = segments[0] as string | undefined;
 
     if (!user) {
-      if (group !== "login" && group !== "legal") router.replace("/login");
+      const open = ["login", "legal", "auth-callback", "forgot-password", "about"];
+      if (!group || !open.includes(group)) router.replace("/login");
       return;
     }
     if (profileLoading || !profile) return;
 
     if (profile.is_owner) {
-      if (group !== "admin" && group !== "settings" && group !== "legal") router.replace("/admin");
+      if (group !== "admin" && group !== "settings" && group !== "legal" && group !== "about") router.replace("/admin");
       return;
     }
     if (profile.needs_onboarding) {
@@ -61,14 +67,17 @@ function RootNavigator() {
       return;
     }
     // Onboarded customer: keep out of auth/onboarding screens.
-    if (group === "login" || group === "onboarding" || group === undefined) {
+    if (group === "login" || group === "onboarding" || group === "auth-callback" || group === "forgot-password" || group === undefined) {
       router.replace("/(tabs)");
     }
   }, [user, loading, i18nReady, profile, profileLoading, segments, router]);
 
-  if (loading || !i18nReady || (user && profileLoading)) return <Splash />;
+  // The loading screen is drawn ON TOP of the navigation. It used to replace the navigation, which rebuilt
+  // it after login and left duplicate login screens behind (the "login twice" bug).
+  const showSplash = loading || !i18nReady || (!!user && profileLoading);
 
   return (
+    <View style={{ flex: 1 }}>
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="sale-form" options={{ presentation: "modal" }} />
       <Stack.Screen name="expense-form" options={{ presentation: "modal" }} />
@@ -78,6 +87,8 @@ function RootNavigator() {
       <Stack.Screen name="payment-form" options={{ presentation: "modal" }} />
       <Stack.Screen name="supplier-entry" options={{ presentation: "modal" }} />
     </Stack>
+    {showSplash ? <Splash overlay /> : null}
+    </View>
   );
 }
 

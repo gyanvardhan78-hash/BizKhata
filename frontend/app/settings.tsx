@@ -103,11 +103,11 @@ export default function Settings() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `dhankichori_${kind}.csv`;
+        a.download = `dhanrakshak_${kind}.csv`;
         a.click();
         URL.revokeObjectURL(url);
       } else {
-        await Share.share({ title: `dhankichori_${kind}.csv`, message: csv });
+        await Share.share({ title: `dhanrakshak_${kind}.csv`, message: csv });
       }
       toast.show(t("toast.downloaded"));
     } catch {
@@ -250,6 +250,7 @@ export default function Settings() {
         <Section title={t("settings.legal")}>
           <ActionRow icon="shield-checkmark-outline" label={t("settings.privacy_policy")} onPress={() => router.push("/legal?tab=privacy")} testID="settings-privacy" />
           <ActionRow icon="document-text-outline" label={t("settings.terms")} onPress={() => router.push("/legal?tab=terms")} testID="settings-terms" />
+          <ActionRow icon="information-circle-outline" label={t("about.title")} onPress={() => router.push("/about")} testID="settings-about" />
         </Section>
 
         <Pressable style={styles.logout} onPress={onLogout} testID="logout-button">

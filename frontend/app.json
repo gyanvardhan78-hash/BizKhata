@@ -1,23 +1,23 @@
 {
   "expo": {
-    "name": "Dhan Ki Chori",
-    "slug": "dhan-ki-chori",
-    "version": "1.0.8",
+    "name": "Dhan Rakshak",
+    "slug": "dhan-rakshak",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "dhankichori",
+    "scheme": "dhanrakshak",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.dhankichori.app"
+      "bundleIdentifier": "com.dhanrakshak.app"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#2563EB"
       },
-      "package": "com.dhankichori.app",
-      "versionCode": 8
+      "package": "com.dhanrakshak.app",
+      "versionCode": 9
     },
     "web": {
       "bundler": "metro",
@@ -52,7 +52,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Dhan Ki Chori uses the camera only to scan product barcodes.",
+          "cameraPermission": "Dhan Rakshak uses the camera only to scan product barcodes.",
           "recordAudioAndroid": false
         }
       ],

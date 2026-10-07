@@ -1,4 +1,4 @@
-# Razorpay setup (Dhan Ki Chori)
+# Razorpay setup (Dhan Rakshak)
 
 1. Create a Razorpay account and open the Dashboard. Start in **Test Mode**.
 2. Settings > API Keys > Generate Key. Copy the **Key Id** (rzp_test_...) and **Key Secret**.

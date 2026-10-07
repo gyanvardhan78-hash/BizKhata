@@ -12,7 +12,7 @@ import { profileKey } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, spacing, useTheme } from "@/src/theme";
 
-// The payment page sends the customer back here (dhankichori://payment-result?id=...&status=paid).
+// The payment page sends the customer back here (dhanrakshak://payment-result?id=...&status=paid).
 export default function PaymentResult() {
   const styles = useStyles();
   const insets = useSafeAreaInsets();

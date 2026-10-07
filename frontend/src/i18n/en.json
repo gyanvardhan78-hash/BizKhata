@@ -1,6 +1,6 @@
 {
   "common": {
-    "appName": "Dhan Ki Chori",
+    "appName": "Dhan Rakshak",
     "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",
@@ -245,8 +245,8 @@
   "legal": {
     "privacy_title": "Privacy Policy",
     "terms_title": "Terms of Service",
-    "privacy_body": "Dhan Ki Chori respects your privacy. We only collect the business information you enter and your Google account email to sign you in. Your sales, expenses and inventory data belong to you and are never shared with other users. The app owner can see overall counts and trends only, never your individual records. You can download or request deletion of your data at any time.",
-    "terms_body": "By using Dhan Ki Chori you agree to use it for lawful business record-keeping. Dhan Ki Chori is provided as-is during this version. Your data is kept private to your account. A 14-day free trial is provided; after it ends your data stays viewable but editing may be limited until you continue. We may update these terms as the app grows."
+    "privacy_body": "Dhan Rakshak respects your privacy. We only collect the business information you enter and your Google account email to sign you in. Your sales, expenses and inventory data belong to you and are never shared with other users. The app owner can see overall counts and trends only, never your individual records. You can download or request deletion of your data at any time.",
+    "terms_body": "By using Dhan Rakshak you agree to use it for lawful business record-keeping. Dhan Rakshak is provided as-is during this version. Your data is kept private to your account. A 14-day free trial is provided; after it ends your data stays viewable but editing may be limited until you continue. We may update these terms as the app grows."
   },
   "udhaar": {
     "title": "Udhaar (Customers)",
@@ -498,11 +498,11 @@
     "title": "Daily reminder",
     "enable": "Remind me every day",
     "time": "Reminder time",
-    "help": "A notification at this time with your pending udhaar and low stock. The text is refreshed whenever you open Dhan Ki Chori.",
+    "help": "A notification at this time with your pending udhaar and low stock. The text is refreshed whenever you open Dhan Rakshak.",
     "denied": "Notifications are blocked. Allow them in your phone settings.",
     "on_saved": "Daily reminder is on",
     "off_saved": "Daily reminder is off",
-    "notif_title": "Dhan Ki Chori reminder",
+    "notif_title": "Dhan Rakshak reminder",
     "notif_body_both": "{c} customers overdue ({amount}), {s} items low on stock",
     "notif_body_udhaar": "{c} customers overdue ({amount})",
     "notif_body_stock": "{s} items low on stock or expiring",
@@ -580,5 +580,53 @@
     "expiring": "Plans ending in 7 days",
     "none": "No payments yet.",
     "recent": "Recent payments"
+  },
+  "auth": {
+    "title_login": "Log in",
+    "title_signup": "Create account",
+    "name": "Your name",
+    "email": "Email",
+    "password": "Password",
+    "show": "Show",
+    "hide": "Hide",
+    "login_btn": "Log in",
+    "signup_btn": "Create account",
+    "or": "or",
+    "forgot": "Forgot password?",
+    "no_account": "New here? Create an account",
+    "have_account": "Already have an account? Log in",
+    "err_invalid": "Wrong email or password.",
+    "err_exists": "This email is already registered. Please log in.",
+    "err_locked": "Too many wrong tries. Please try again in 15 minutes.",
+    "err_owner": "This email is the admin account. Use Continue with Google.",
+    "err_fields": "Please check your details.",
+    "err_google": "Google sign-in did not finish. Please try again.",
+    "err_name": "Enter your name",
+    "err_email": "Enter a valid email",
+    "err_pw": "Password must be at least 8 characters",
+    "forgot_title": "Reset password",
+    "forgot_intro": "Enter your email. We will send you a 6-digit code.",
+    "send_code": "Send code",
+    "code": "6-digit code",
+    "new_password": "New password",
+    "reset_btn": "Reset password",
+    "reset_done": "Password changed. Please log in.",
+    "err_code": "That code is wrong or has expired.",
+    "err_email_off": "Password reset by email is not available yet. Please sign in with Google.",
+    "code_sent": "If this email has an account, a code is on its way.",
+    "back_login": "Back to login",
+    "about_link": "About the app and developer"
+  },
+  "about": {
+    "title": "About",
+    "developed_by": "Developed by",
+    "role": "Commerce student",
+    "tagline": "Simple, honest accounts for every small business.",
+    "version": "Version",
+    "build": "Build",
+    "made_in": "Made in India",
+    "contact": "Contact support",
+    "legal": "Legal",
+    "thanks": "Thank you for using {app}."
   }
 }

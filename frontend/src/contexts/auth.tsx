@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Platform } from "react-native";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 
@@ -19,72 +18,43 @@ export type User = {
 type AuthContextValue = {
   user: User | null;
   loading: boolean;
-  signIn: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  exchangeCode: (code: string) => Promise<boolean>;
   signOut: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-const AUTH_BASE = "https://auth.emergentagent.com/";
+const BACKEND = process.env.EXPO_PUBLIC_BACKEND_URL ?? "";
 
-function extractSessionId(url: string | null): string | null {
-  if (!url) return null;
-  const m = url.match(/[?#&]session_id=([^&#]+)/);
+function queryParam(url: string, key: string): string | null {
+  const m = url.match(new RegExp(`[?&]${key}=([^&#]+)`));
   return m ? decodeURIComponent(m[1]) : null;
 }
+
+type SessionRes = { session_token: string; user: User };
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const processed = useRef<Set<string>>(new Set());
+  // A one-time code may arrive twice (browser result AND deep link). Exchange it only once.
+  const inflight = useRef<Map<string, Promise<boolean>>>(new Map());
+  const googleBusy = useRef(false);
 
-  const processSessionId = useCallback(async (sessionId: string) => {
-    if (!sessionId || processed.current.has(sessionId)) return;
-    processed.current.add(sessionId);
-    try {
-      const res = await api<{ session_token: string; user: User }>("/auth/session", {
-        method: "POST",
-        body: { session_id: sessionId },
-      });
-      await saveToken(res.session_token);
-      setUser(res.user);
-    } catch (e) {
-      console.error("[auth] session exchange failed", e);
-    }
+  const applySession = useCallback(async (res: SessionRes) => {
+    await saveToken(res.session_token);
+    setUser(res.user);
   }, []);
 
-  // Bootstrap: on web process session_id in URL first; then check stored token.
+  // Start-up: if a saved login exists, check it is still valid.
   useEffect(() => {
-    let urlSub: { remove: () => void } | null = null;
     (async () => {
       try {
-        if (Platform.OS === "web") {
-          const href = typeof window !== "undefined" ? window.location.href : "";
-          const sid = extractSessionId(href);
-          if (sid) {
-            await processSessionId(sid);
-            // Clean the URL after success
-            if (typeof window !== "undefined") {
-              const clean = window.location.origin + window.location.pathname;
-              window.history.replaceState(window.history.state, "", clean);
-            }
-            setLoading(false);
-            return;
-          }
-        } else {
-          const initial = await Linking.getInitialURL();
-          const sid = extractSessionId(initial);
-          if (sid) await processSessionId(sid);
-          urlSub = Linking.addEventListener("url", ({ url }) => {
-            const s = extractSessionId(url);
-            if (s) processSessionId(s);
-          });
-        }
-
         const token = await loadToken();
         if (token) {
           try {
-            const me = await api<User>("/auth/me");
-            setUser(me);
+            setUser(await api<User>("/auth/me"));
           } catch {
             await clearToken();
             setUser(null);
@@ -94,35 +64,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     })();
-    return () => {
-      urlSub?.remove();
-    };
-  }, [processSessionId]);
+  }, []);
 
-  const signIn = useCallback(async () => {
-    const redirectUrl =
-      Platform.OS === "web"
-        ? (typeof window !== "undefined" ? window.location.origin + "/" : "/")
-        : Linking.createURL("");
-    const authUrl = `${AUTH_BASE}?redirect=${encodeURIComponent(redirectUrl)}`;
+  const exchangeCode = useCallback(
+    (code: string) => {
+      const existing = inflight.current.get(code);
+      if (existing) return existing;
+      const p = (async () => {
+        try {
+          await applySession(await api<SessionRes>("/auth/exchange", { method: "POST", body: { code } }));
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      inflight.current.set(code, p);
+      return p;
+    },
+    [applySession],
+  );
 
-    if (Platform.OS === "web") {
-      if (typeof window !== "undefined") window.location.href = authUrl;
-      return;
-    }
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      await applySession(await api<SessionRes>("/auth/login", { method: "POST", body: { email: email.trim(), password } }));
+    },
+    [applySession],
+  );
 
-    const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUrl);
-    let url: string | null = null;
-    if (result.type === "success" && result.url) {
-      url = result.url;
+  const registerWithEmail = useCallback(
+    async (name: string, email: string, password: string) => {
+      await applySession(await api<SessionRes>("/auth/register", { method: "POST", body: { name: name.trim(), email: email.trim(), password } }));
+    },
+    [applySession],
+  );
+
+  // Google opens in the phone's secure browser. Our backend finishes the sign-in and sends the browser
+  // back to the app with a one-time code (never the login token itself).
+  const signInWithGoogle = useCallback(async () => {
+    if (googleBusy.current) return;
+    googleBusy.current = true;
+    try {
+      const redirect = Linking.createURL("auth-callback");
+      const url = `${BACKEND}/api/auth/google/start?redirect=${encodeURIComponent(redirect)}`;
+      const res = await WebBrowser.openAuthSessionAsync(url, redirect);
+      if (res.type === "success" && res.url) {
+        const code = queryParam(res.url, "code");
+        if (code) {
+          if (!(await exchangeCode(code))) throw new Error("exchange_failed");
+        } else {
+          throw new Error(queryParam(res.url, "error") ?? "cancelled");
+        }
+      }
+      // type "dismiss"/"cancel": the user closed the browser; the auth-callback screen handles a late deep link
+    } finally {
+      googleBusy.current = false;
     }
-    let sid = extractSessionId(url);
-    if (!sid) {
-      const initial = await Linking.getInitialURL();
-      sid = extractSessionId(initial);
-    }
-    if (sid) await processSessionId(sid);
-  }, [processSessionId]);
+  }, [exchangeCode]);
 
   const signOut = useCallback(async () => {
     try {
@@ -136,11 +133,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, signIn, signOut }}>{children}</AuthContext.Provider>
+    <AuthContext.Provider value={{ user, loading, signInWithEmail, registerWithEmail, signInWithGoogle, exchangeCode, signOut }}>
+      {children}
+    </AuthContext.Provider>
   );
 }
 
-export function useAuth(): AuthContextValue {
+export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used within AuthProvider");
   return ctx;
