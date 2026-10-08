@@ -615,7 +615,16 @@
     "err_email_off": "Password reset by email is not available right now. Please try again later.",
     "code_sent": "If this email has an account, a code is on its way.",
     "back_login": "Back to login",
-    "about_link": "About the app and developer"
+    "about_link": "About the app and developer",
+    "err_weak": "Choose a stronger password (at least 6 characters).",
+    "err_too_many_fb": "Too many tries. Please wait a few minutes and try again.",
+    "err_network": "No internet. Please check your connection.",
+    "err_disabled": "This account has been disabled.",
+    "err_google_setup": "Google sign-in is not set up for this build yet. Please contact support.",
+    "reset_link_sent": "If this email has an account, a password reset link has been sent. Please check your inbox and spam folder.",
+    "verify_sent": "We sent a verification link to your email.",
+    "err_owner_verify": "Please verify this email first (open the link we emailed), or use Continue with Google.",
+    "send_link": "Send reset link"
   },
   "about": {
     "title": "About",

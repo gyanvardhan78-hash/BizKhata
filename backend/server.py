@@ -630,7 +630,8 @@ async def register_failure(email: str):
 # --- public info the login screen needs ---
 @api_router.get("/auth/config")
 async def auth_config():
-    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": phone_login_enabled()}
+    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": phone_login_enabled(),
+            "firebase": firebase_configured()}
 
 
 # --- email + password ---
@@ -770,6 +771,121 @@ async def phone_verify(payload: PhoneVerifyIn):
         user = {"user_id": new_id("user"), "phone": phone, "name": f"+{phone[:2]} {phone[2:]}", "picture": None,
                 "role": "customer", "phone_verified": True, "created_at": now_utc().isoformat()}
         await db.users.insert_one(dict(user))
+    token = await create_session(user["user_id"])
+    return {"session_token": token, "user": public_user(user)}
+
+
+# --- Firebase sign-in (Google, email + password and phone all go through Firebase) ---
+# The app signs in with Firebase, then sends us Firebase's ID token. We check the token with Google
+# (Identity Toolkit "lookup"), find or create our own user, and return our normal session token.
+FIREBASE_LOOKUP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:lookup"
+
+
+class FirebaseIn(BaseModel):
+    id_token: str
+    name: Optional[str] = None
+
+
+def firebase_config() -> dict:
+    return {"project_id": (os.environ.get("FIREBASE_PROJECT_ID") or "").strip(),
+            "api_key": (os.environ.get("FIREBASE_API_KEY") or "").strip()}
+
+
+def firebase_configured() -> bool:
+    c = firebase_config()
+    return bool(c["project_id"] and c["api_key"])
+
+
+def jwt_payload(token: str) -> dict:
+    """Reads (does NOT trust) the middle part of a JWT. Trust comes from firebase_lookup()."""
+    import json as _json
+    try:
+        part = token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        return _json.loads(base64.urlsafe_b64decode(part.encode()))
+    except Exception:
+        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+
+
+async def firebase_lookup(id_token: str) -> dict:
+    """Asks Google whether this Firebase ID token is real and not expired. Returns the Firebase user record."""
+    import httpx
+    async with httpx.AsyncClient(timeout=20) as http:
+        r = await http.post(FIREBASE_LOOKUP_URL, params={"key": firebase_config()["api_key"]}, json={"idToken": id_token})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+    users = (r.json() or {}).get("users") or []
+    if not users:
+        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+    return users[0]
+
+
+async def verify_firebase_token(id_token: str) -> dict:
+    cfg = firebase_config()
+    pl = jwt_payload(id_token)
+    if (pl.get("aud") != cfg["project_id"] or pl.get("iss") != f"https://securetoken.google.com/{cfg['project_id']}"
+            or not pl.get("sub") or int(pl.get("exp", 0)) <= int(now_utc().timestamp())):
+        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+    rec = await firebase_lookup(id_token)
+    if rec.get("disabled") or rec.get("localId") != pl["sub"]:
+        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+    email = (rec.get("email") or pl.get("email") or "").strip().lower() or None
+    return {"uid": pl["sub"], "provider": (pl.get("firebase") or {}).get("sign_in_provider"),
+            "email": email, "email_verified": bool(rec.get("emailVerified")),
+            "phone": rec.get("phoneNumber") or pl.get("phone_number"),
+            "name": rec.get("displayName") or pl.get("name"), "picture": rec.get("photoUrl") or pl.get("picture")}
+
+
+@api_router.post("/auth/firebase")
+async def auth_firebase(payload: FirebaseIn):
+    if not firebase_configured():
+        raise HTTPException(status_code=503, detail="firebase_not_configured")
+    info = await verify_firebase_token(payload.id_token)
+    email, verified, phone = info["email"], info["email_verified"], info["phone"]
+    if email and is_owner_email(email) and not verified:
+        # the admin address only counts once its owner has proved it (Google does this automatically)
+        raise HTTPException(status_code=403, detail="owner_must_verify")
+    is_owner = bool(email and verified and is_owner_email(email))
+
+    user = await db.users.find_one({"firebase_uid": info["uid"]}, {"_id": 0})
+    if not user and email and verified:
+        user = await db.users.find_one({"email": email}, {"_id": 0})   # same person, e.g. an older Google account
+        if user and user.get("password_hash") and not user.get("email_verified"):
+            # an old password nobody proved they own: remove it and sign that password's sessions out
+            await db.users.update_one({"user_id": user["user_id"]}, {"$unset": {"password_hash": ""}})
+            await db.user_sessions.delete_many({"user_id": user["user_id"]})
+    if not user and phone:
+        user = await db.users.find_one({"phone": phone.lstrip("+")}, {"_id": 0}) or await db.users.find_one({"phone": phone}, {"_id": 0})
+
+    name = (payload.name or info["name"] or (email.split("@")[0] if email else None) or phone or "Shop owner")[:80]
+    if user:
+        upd = {"firebase_uid": info["uid"], "auth_provider": info["provider"]}
+        if verified and email:
+            upd["email_verified"] = True
+            if not user.get("email"):
+                upd["email"] = email
+        if not user.get("name"):
+            upd["name"] = name
+        if info["picture"] and not user.get("picture"):
+            upd["picture"] = info["picture"]
+        if is_owner:
+            upd["role"] = "owner"
+        await db.users.update_one({"user_id": user["user_id"]}, {"$set": upd})
+        user = {**user, **upd}
+    else:
+        doc = {"user_id": new_id("user"), "firebase_uid": info["uid"], "auth_provider": info["provider"],
+               "name": name, "picture": info["picture"], "role": "owner" if is_owner else "customer",
+               "created_at": now_utc().isoformat()}
+        if email:
+            holder = await db.users.find_one({"email": email}, {"_id": 0, "user_id": 1})
+            if not holder:     # never share one email between two accounts
+                doc["email"] = email
+                doc["email_verified"] = verified
+        if phone:
+            doc["phone"] = phone.lstrip("+")
+            doc["phone_verified"] = True
+        await db.users.insert_one(dict(doc))
+        user = doc
     token = await create_session(user["user_id"])
     return {"session_token": token, "user": public_user(user)}
 

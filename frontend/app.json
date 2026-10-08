@@ -2,7 +2,7 @@
   "expo": {
     "name": "Dhan Rakshak",
     "slug": "dhan-rakshak",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dhanrakshak",
@@ -17,7 +17,8 @@
         "backgroundColor": "#2563EB"
       },
       "package": "com.dhanrakshak.app",
-      "versionCode": 10
+      "versionCode": 11,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",
@@ -62,7 +63,10 @@
           "icon": "./assets/images/notification-icon.png",
           "color": "#2563EB"
         }
-      ]
+      ],
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      "@react-native-google-signin/google-signin"
     ],
     "experiments": {
       "typedRoutes": true

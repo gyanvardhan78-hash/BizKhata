@@ -12,6 +12,7 @@ import { Icon } from "@/src/components/ui/icon";
 import { Input } from "@/src/components/ui/input";
 import { api } from "@/src/api/client";
 import { PhoneLogin } from "@/src/components/phone-login";
+import { fbEmailRegister, fbEmailSignIn, fbGoogle, firebaseErrorKey } from "@/src/firebase/auth";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, radius, shadow1, spacing } from "@/src/theme";
@@ -22,9 +23,10 @@ export default function Login() {
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const { t, lang, setLang } = useI18n();
-  const { signInWithEmail, registerWithEmail, signInWithGoogle } = useAuth();
+  const { signInWithEmail, registerWithEmail, signInWithGoogle, signInWithFirebaseToken } = useAuth();
   const router = useRouter();
-  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ google: boolean; email_reset: boolean; phone: boolean }>("/auth/config"), retry: 1 });
+  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ google: boolean; email_reset: boolean; phone: boolean; firebase: boolean }>("/auth/config"), retry: 1 });
+  const useFb = !!cfg?.firebase; // when Firebase is connected on the server, all sign-in goes through it
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [method, setMethod] = useState<"email" | "phone">("email");
   const [name, setName] = useState("");
@@ -35,7 +37,12 @@ export default function Login() {
   const [error, setError] = useState("");
 
   const explain = (e: any): string => {
+    if (useFb && !e?.detail) {
+      const k = firebaseErrorKey(e);
+      return k === "cancelled" ? "" : t(k);
+    }
     const d = String(e?.detail ?? e?.message ?? "");
+    if (d.includes("owner_must_verify")) return t("auth.err_owner_verify");
     if (d.includes("invalid_credentials")) return t("auth.err_invalid");
     if (d.includes("email_exists")) return t("auth.err_exists");
     if (d.includes("too_many_attempts")) return t("auth.err_locked");
@@ -52,7 +59,10 @@ export default function Login() {
     setError("");
     setBusy("email");
     try {
-      if (mode === "signup") await registerWithEmail(name, em, password);
+      if (useFb) {
+        const token = mode === "signup" ? await fbEmailRegister(em, password) : await fbEmailSignIn(em, password);
+        await signInWithFirebaseToken(token, mode === "signup" ? name : undefined);
+      } else if (mode === "signup") await registerWithEmail(name, em, password);
       else await signInWithEmail(em, password);
     } catch (e: any) {
       setError(explain(e));
@@ -65,9 +75,11 @@ export default function Login() {
     setError("");
     setBusy("google");
     try {
-      await signInWithGoogle();
+      if (useFb) await signInWithFirebaseToken(await fbGoogle());
+      else await signInWithGoogle();
     } catch (e: any) {
-      if (!String(e?.message).includes("cancel")) setError(t("auth.err_google"));
+      const msg = useFb && !e?.detail ? (firebaseErrorKey(e) === "cancelled" ? "" : t(firebaseErrorKey(e))) : String(e?.message).includes("cancel") ? "" : explain(e) || t("auth.err_google");
+      if (msg) setError(msg);
     } finally {
       setBusy(null);
     }
@@ -127,12 +139,12 @@ export default function Login() {
         ) : null}
           </>
         )}
-        {cfg?.phone ? (
+        {cfg?.phone || useFb ? (
           <Pressable onPress={() => setMethod(method === "phone" ? "email" : "phone")} style={{ alignSelf: "center" }} testID="login-toggle-method">
             <AppText style={styles.legalLink}>{method === "phone" ? t("phone.use_email") : t("phone.use_phone")}</AppText>
           </Pressable>
         ) : null}
-        {cfg?.google ? (
+        {cfg?.google || useFb ? (
           <>
             <View style={styles.orRow}><View style={styles.orLine} /><AppText style={styles.legalText}>{t("auth.or")}</AppText><View style={styles.orLine} /></View>
             <Button label={t("login.continue_google")} icon="logo-google" variant="secondary" onPress={onGoogle} loading={busy === "google"} disabled={!!busy} testID="google-signin-button" />

@@ -3,6 +3,7 @@ import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 
 import { api, clearToken, loadToken, saveToken, setToken } from "@/src/api/client";
+import { fbSignOut } from "@/src/firebase/auth";
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -22,6 +23,7 @@ type AuthContextValue = {
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signInWithPhone: (phone: string, code: string) => Promise<void>;
+  signInWithFirebaseToken: (idToken: string, name?: string) => Promise<void>;
   exchangeCode: (code: string) => Promise<boolean>;
   signOut: () => Promise<void>;
 };
@@ -99,6 +101,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applySession],
   );
 
+  // Firebase did the sign-in (Google / email / phone). We give its token to our server for our own session.
+  const signInWithFirebaseToken = useCallback(
+    async (idToken: string, name?: string) => {
+      await applySession(await api<SessionRes>("/auth/firebase", { method: "POST", body: { id_token: idToken, name: name?.trim() || null } }));
+    },
+    [applySession],
+  );
+
   const signInWithPhone = useCallback(
     async (phone: string, code: string) => {
       await applySession(await api<SessionRes>("/auth/phone/verify", { method: "POST", body: { phone, code: code.trim() } }));
@@ -137,11 +147,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     await clearToken();
     setToken(null);
+    await fbSignOut();
     setUser(null);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, signInWithEmail, registerWithEmail, signInWithGoogle, signInWithPhone, exchangeCode, signOut }}>
+    <AuthContext.Provider value={{ user, loading, signInWithEmail, registerWithEmail, signInWithGoogle, signInWithPhone, signInWithFirebaseToken, exchangeCode, signOut }}>
       {children}
     </AuthContext.Provider>
   );

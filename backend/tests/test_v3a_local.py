@@ -21,7 +21,7 @@ P = lambda p, b: c.post("/api" + p, json=b)
 me = lambda tok: c.get("/api/auth/me", headers={"Authorization": f"Bearer {tok}"})
 
 # ---------- config ----------
-check("config: nothing set up yet", c.get("/api/auth/config").json() == {"google": False, "email_reset": False, "phone": False})
+check("config: nothing set up yet", c.get("/api/auth/config").json() == {"google": False, "email_reset": False, "phone": False, "firebase": False})
 
 # ---------- register ----------
 r = P("/auth/register", {"name": "Gyan", "email": "Gyan@Test.com", "password": "Passw0rd!"}); j = r.json()

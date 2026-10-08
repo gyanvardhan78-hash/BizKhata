@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Pressable, View } from "react-native";
 
 import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { api } from "@/src/api/client";
+import { PhoneConfirmation, fbOnUser, fbPhoneStart, firebaseErrorKey } from "@/src/firebase/auth";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, spacing } from "@/src/theme";
@@ -15,7 +17,11 @@ const clean = (v: string) => v.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, 
 export function PhoneLogin() {
   const styles = useStyles();
   const { t } = useI18n();
-  const { signInWithPhone } = useAuth();
+  const { signInWithPhone, signInWithFirebaseToken } = useAuth();
+  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ firebase: boolean }>("/auth/config"), retry: 1 });
+  const useFb = !!cfg?.firebase;
+  const confirmation = useRef<PhoneConfirmation | null>(null);
+  const exchanging = useRef(false);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
@@ -30,6 +36,7 @@ export function PhoneLogin() {
   }, [wait]);
 
   const explain = (e: any) => {
+    if (useFb && !e?.detail) return t(firebaseErrorKey(e));
     const d = String(e?.detail ?? "");
     if (d.includes("invalid_phone")) return t("phone.err_invalid");
     if (d.includes("wait_before_resend")) return t("phone.err_wait");
@@ -44,10 +51,17 @@ export function PhoneLogin() {
     setError("");
     setBusy(true);
     try {
-      const res = await api<{ resend_in: number }>("/auth/phone/send", { method: "POST", body: { phone } });
-      setStep(2);
-      setCode("");
-      setWait(res.resend_in ?? 30);
+      if (useFb) {
+        confirmation.current = await fbPhoneStart(`+91${phone}`);
+        setStep(2);
+        setCode("");
+        setWait(30);
+      } else {
+        const res = await api<{ resend_in: number }>("/auth/phone/send", { method: "POST", body: { phone } });
+        setStep(2);
+        setCode("");
+        setWait(res.resend_in ?? 30);
+      }
     } catch (e: any) {
       setError(explain(e));
     } finally {
@@ -59,13 +73,35 @@ export function PhoneLogin() {
     setError("");
     setBusy(true);
     try {
-      await signInWithPhone(phone, code);
+      if (useFb) {
+        if (!confirmation.current) throw Object.assign(new Error("no confirmation"), { code: "auth/session-expired" });
+        if (exchanging.current) return;
+        exchanging.current = true;
+        await signInWithFirebaseToken(await confirmation.current.confirm(code.trim()));
+      } else await signInWithPhone(phone, code);
     } catch (e: any) {
+      exchanging.current = false;
       setError(explain(e));
     } finally {
       setBusy(false);
     }
   };
+
+  // Many Android phones read the SMS themselves and Firebase signs the user in without typing the code.
+  useEffect(() => {
+    if (!useFb || step !== 2) return;
+    return fbOnUser(async (getToken) => {
+      if (exchanging.current) return;
+      exchanging.current = true;
+      try {
+        await signInWithFirebaseToken(await getToken());
+      } catch (e: any) {
+        exchanging.current = false;
+        setError(explain(e));
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useFb, step]);
 
   return (
     <View style={{ gap: spacing.lg }}>

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "640376418139",
+    "project_id": "dhan-rakhsak",
+    "storage_bucket": "dhan-rakhsak.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:640376418139:android:d5284e35805afb5ec6347e",
+        "android_client_info": {
+          "package_name": "com.dhanrakshak.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "640376418139-u2tat9mafseee6h0lm2ovaijcq3i2rgf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.dhanrakshak.app",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "640376418139-q3jln624c6q4t1tksopgm01j8gcv1men.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOkxTlpr87GwkwY8lsPDxW4Jig_ocFUTA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "640376418139-q3jln624c6q4t1tksopgm01j8gcv1men.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
