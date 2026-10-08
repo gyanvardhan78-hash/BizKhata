@@ -1,4 +1,4 @@
-name: Build BizKhata APK
+name: Build DhanRakshak APK
 
 on:
   workflow_dispatch:
