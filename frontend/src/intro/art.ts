@@ -25,7 +25,6 @@ export const backgroundSvg = () => `<svg xmlns="http://www.w3.org/2000/svg" widt
 </defs>
 <rect x="-200" y="-200" width="760" height="1140" fill="url(#sky)"/>
 <circle cx="300" cy="90" r="56" fill="#FDE68A" opacity=".45"/><circle cx="300" cy="90" r="36" fill="#FDE047"/>
-<g fill="#FFFFFF" opacity=".92"><ellipse cx="70" cy="110" rx="46" ry="14"/><ellipse cx="100" cy="98" rx="30" ry="14"/><ellipse cx="250" cy="190" rx="40" ry="11"/><ellipse cx="275" cy="180" rx="24" ry="11"/></g>
 <polygon points="226,520 300,430 350,490 420,400 560,540 560,740 226,740" fill="#A5B4FC" opacity=".55"/>
 <polygon points="226,600 320,520 400,610 560,560 560,740 226,740" fill="#818CF8" opacity=".45"/>
 <ellipse cx="380" cy="700" rx="200" ry="40" fill="#E0F2FE" opacity=".8"/>
@@ -89,3 +88,7 @@ export const helperSvg = () => `<svg xmlns="http://www.w3.org/2000/svg" width="2
 <path d="M92 63 L101 60" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>
 <path d="M86 81 Q97 89 108 79" stroke="${INK}" stroke-width="2.8" fill="none" stroke-linecap="round"/>
 </svg>`;
+
+// Drifting clouds (two layers move at different speeds for depth)
+export const cloudSvg = (w = 150, opacity = 0.95) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${Math.round(w * 0.36)}" viewBox="0 0 150 54">
+<g fill="#FFFFFF" opacity="${opacity}"><ellipse cx="46" cy="38" rx="44" ry="14"/><ellipse cx="78" cy="26" rx="32" ry="18"/><ellipse cx="108" cy="38" rx="38" ry="14"/><ellipse cx="62" cy="20" rx="20" ry="13"/></g></svg>`;

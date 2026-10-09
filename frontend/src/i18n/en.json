@@ -547,7 +547,7 @@
     "f_backup": "Automatic backups",
     "f_multi": "Multiple users",
     "locked_title": "Upgrade to unlock",
-    "locked_msg": "{feature} is part of the Standard plan.",
+    "locked_msg": "{feature} is part of the {plan} plan.",
     "feat_bills": "Bills and barcode billing",
     "feat_udhaar": "Udhaar (customer credit)",
     "feat_cashflow": "Cash flow",
@@ -569,7 +569,8 @@
     "renew_msg": "Your data is safe. Renew to add or change entries again.",
     "view_plans": "View plans",
     "plan_expired_badge": "Plan expired. Renew now",
-    "success_short": "Payment successful!"
+    "success_short": "Payment successful!",
+    "feat_budgeting": "Budget"
   },
   "admin_rev": {
     "title": "Revenue",
@@ -629,7 +630,10 @@
     "err_unknown": "Sign-in failed. Please try again.",
     "err_server_firebase": "Our server could not confirm your sign-in. Please try again in a minute.",
     "err_server_down": "Our server could not reach Google to verify your sign-in. Please try again in a minute.",
-    "reset_google_hint": "If you normally sign in with Google, you have no password: just use Continue with Google."
+    "reset_google_hint": "If you normally sign in with Google, you have no password: just use Continue with Google.",
+    "google_only_intro": "Sign in with your Google account. No password to remember.",
+    "err_google_only": "Please sign in with a Google account.",
+    "err_play_services": "Google Play services on this phone need an update. Please update and try again."
   },
   "about": {
     "title": "About",
@@ -672,5 +676,22 @@
     "bubble": "Hold on!!",
     "tagline": "Protect every rupee of your shop.",
     "start": "Get started"
+  },
+  "budget": {
+    "title": "Budget",
+    "card_sub": "Monthly spending limits with warnings",
+    "total_limit": "Total monthly budget",
+    "by_category": "By category",
+    "set_limits": "Set limits",
+    "edit_help": "Leave a box empty for no limit. The same limits apply to every month.",
+    "saved": "Budget saved",
+    "empty": "No limits set yet. Tap Set limits to start.",
+    "no_limit": "No limit",
+    "left": "{amount} left",
+    "over_by": "Over by {amount}",
+    "limits_same": "Limits are the same for every month. Go to this month to change them.",
+    "alert_over": "Budget exceeded",
+    "alert_near": "{percent}% of the budget is used",
+    "tab": "Budget"
   }
 }

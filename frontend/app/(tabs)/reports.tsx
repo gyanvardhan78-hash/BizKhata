@@ -82,6 +82,7 @@ export default function Reports() {
           { icon: "calendar-outline", title: t("mr.tab_card"), sub: t("mr.tab_card_sub"), to: "/monthly-report", id: "reports-link-monthly", feature: "monthly_reports" },
           { icon: "swap-vertical-outline", title: t("mr.cash_card"), sub: t("mr.cash_card_sub"), to: "/cashflow", id: "reports-link-cashflow", feature: "cashflow" },
           { icon: "storefront-outline", title: t("mr.suppliers_card"), sub: t("mr.suppliers_card_sub"), to: "/suppliers", id: "reports-link-suppliers", feature: "suppliers" },
+          { icon: "wallet-outline", title: t("budget.title"), sub: t("budget.card_sub"), to: "/budget", id: "reports-link-budget", feature: "budgeting" },
           { icon: "notifications-outline", title: t("mr.alerts_card"), sub: t("mr.alerts_card_sub"), to: "/alerts", id: "reports-link-alerts" },
         ].map((c) => (
           <Pressable key={c.id} style={styles.linkCard} onPress={() => (c.feature ? gate(c.feature, () => router.push(c.to as any)) : router.push(c.to as any))} testID={c.id}>

@@ -59,7 +59,6 @@ check("RS256 rejects a signature from another key", not server.rs256_verify(data
 check("RS256 rejects a truncated/garbage signature", not server.rs256_verify(data, sig[:-1], n, e) and not server.rs256_verify(data, b"\x00" * len(sig), n, e))
 
 # ---- the endpoint ----
-check("config: firebase is on without any Render setting", c.get("/api/auth/config").json()["firebase"] is True)
 r = fb(make_token("g1", "google.com", "Shop@Gmail.com", True, name="Shop Owner")); j = r.json()
 check("Google sign-in creates a customer", r.status_code == 200 and j["user"]["email"] == "shop@gmail.com" and j["user"]["role"] == "customer" and j["user"]["name"] == "Shop Owner", r.text)
 check("our own session works", me(j["session_token"]).json()["email"] == "shop@gmail.com")
@@ -69,23 +68,17 @@ check("only one row for that email", len(db(server.db.users.find({"email": "shop
 db(server.db.users.insert_one({"user_id": "old1", "email": "legacy@gmail.com", "name": "Legacy", "role": "customer", "email_verified": True}))
 check("verified email links to the existing old account (data kept)", fb(make_token("g2", "google.com", "legacy@gmail.com", True)).json()["user"]["user_id"] == "old1")
 
-r = fb(make_token("p1", "password", "ram@test.com", False), name="Ram"); j = r.json()
-check("email+password works before verification", r.status_code == 200 and j["user"]["name"] == "Ram" and j["user"]["role"] == "customer")
-r = fb(make_token("evil", "password", "shop@gmail.com", False)); je = r.json()
-check("unverified email does NOT open someone else's account", r.status_code == 200 and je["user"]["user_id"] != uid1 and je["user"]["email"] is None)
-check("victim still reaches own data", fb(make_token("g1", "google.com", "shop@gmail.com", True)).json()["user"]["user_id"] == uid1)
-check("after verifying, the email is attached", fb(make_token("p1", "password", "ram@test.com", True)).json()["user"]["email"] == "ram@test.com")
-
-r = fb(make_token("o1", "password", "owner@x.com", False)); check("admin e-mail with an unverified account is refused", r.status_code == 403 and r.json()["detail"] == "owner_must_verify")
+# ---- Google is the ONLY way in ----
+for label, tok in {"email+password": make_token("p1", "password", "ram@test.com", True), "phone": make_token("ph1", "phone", phone="+919876543210"),
+                   "anonymous": make_token("an1", "anonymous"), "Google but unverified email": make_token("g9", "google.com", "x@gmail.com", False),
+                   "Google but no email": make_token("g10", "google.com")}.items():
+    r = fb(tok); check(f"refused: {label}", r.status_code == 403 and r.json()["detail"] == "google_only", r.text)
+check("no account was created by the refused attempts", db(server.db.users.count_documents({"firebase_uid": {"$in": ["p1", "ph1", "an1", "g9", "g10"]}})) == 0)
 j = fb(make_token("o2", "google.com", "owner@x.com", True)).json(); check("admin e-mail through verified Google becomes owner", j["user"]["role"] == "owner" and j["user"]["is_owner"] is True)
 check("owner can open the admin API", c.get("/api/admin/revenue", headers={"Authorization": f"Bearer {j['session_token']}"}).status_code == 200)
-
-r = fb(make_token("ph1", "phone", phone="+919876543210")); j = r.json()
-check("phone sign-in creates a phone-only user", r.status_code == 200 and j["user"]["phone"] == "919876543210" and j["user"]["email"] is None, r.text)
-check("same phone -> same account", fb(make_token("ph1", "phone", phone="+919876543210")).json()["user"]["user_id"] == j["user"]["user_id"])
-db(server.db.users.insert_one({"user_id": "oldph", "phone": "919111122223", "name": "Old", "role": "customer"}))
-check("phone from the earlier OTP login links to the old account", fb(make_token("ph2", "phone", phone="+919111122223")).json()["user"]["user_id"] == "oldph")
-check("two phone-only users coexist", fb(make_token("ph3", "phone", phone="+919000000003")).status_code == 200)
+check("a normal Google user can NOT open the admin API", c.get("/api/admin/revenue", headers={"Authorization": f"Bearer {fb(make_token('g1','google.com','shop@gmail.com',True)).json()['session_token']}"}).status_code == 403)
+check("old login endpoints are gone", all(c.post(f"/api{u}", json={}).status_code in (404, 405) for u in ["/auth/register", "/auth/login", "/auth/forgot", "/auth/reset", "/auth/phone/send", "/auth/phone/verify", "/auth/exchange"]) and c.get("/api/auth/google/start").status_code in (404, 405))
+check("config says Google only", c.get("/api/auth/config").json() == {"methods": ["google"], "firebase": True})
 
 # ---- everything a forger might try ----
 good = make_token("g1", "google.com", "shop@gmail.com", True); h, p_, s_ = good.split(".")
@@ -109,7 +102,7 @@ check("the unknown key id triggered ONE forced refresh of Google's keys", certs_
 # ---- FIREBASE_PROJECT_ID env: a wrong value cannot break the built-in project ----
 os.environ["FIREBASE_PROJECT_ID"] = "dhan-rakshak"   # a typo'd id like the one you might have set
 check("a mistyped FIREBASE_PROJECT_ID on Render does not break login", fb(make_token("g1", "google.com", "shop@gmail.com", True)).status_code == 200)
-check("...and a token for that other id would also pass (it is yours, you set it)", fb(make_token("zz", "google.com", aud="dhan-rakshak")).status_code == 200)
+check("...and a token for that other id would also pass (it is yours, you set it)", fb(make_token("zz", "google.com", "zz@gmail.com", True, aud="dhan-rakshak")).status_code == 200)
 os.environ.pop("FIREBASE_PROJECT_ID")
 
 # ---- the diagnostic page ----

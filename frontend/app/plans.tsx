@@ -116,7 +116,7 @@ export default function Plans() {
         {need ? (
           <View style={styles.needBox} testID="plans-need">
             <Icon name="lock-closed" size={20} color={colors.warning} />
-            <AppText style={styles.needText}>{t("plans.locked_msg", { feature: t(`plans.feat_${need}`) })}</AppText>
+            <AppText style={styles.needText}>{t("plans.locked_msg", { feature: t(`plans.feat_${need}`), plan: ["budgeting", "gst", "backup", "multi_user"].includes(String(need)) ? "Pro" : "Standard" })}</AppText>
           </View>
         ) : null}
 

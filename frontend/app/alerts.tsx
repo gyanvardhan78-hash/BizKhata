@@ -83,6 +83,20 @@ export default function Alerts() {
             {data.expiring.map((p: any) => <ProductRow key={p.id} p={p} sub={t("alerts.expires_on", { date: formatDate(p.expiry_date) })} />)}
           </Section>
         ) : null}
+        {data?.budget_alerts?.length ? (
+          <Pressable style={styles.card} onPress={() => router.push("/budget")} testID="alerts-budget">
+            <View style={styles.titleRow}><View style={[styles.dot, { backgroundColor: colors.warning }]} /><AppText style={styles.title}>{t("budget.title")}</AppText></View>
+            {data.budget_alerts.map((b: any) => (
+              <View key={b.category} style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <AppText style={styles.name}>{b.category === "__total__" ? t("budget.total_limit") : (t(`categories.${b.category}`) === `categories.${b.category}` ? b.category : t(`categories.${b.category}`))}</AppText>
+                  <AppText style={styles.sub}>{b.status === "over" ? t("budget.alert_over") : t("budget.alert_near", { percent: Math.round(b.percent) })}</AppText>
+                </View>
+                <AppText style={[styles.amount, { color: b.status === "over" ? colors.error : colors.warning }]}>{formatMoney(b.spent)} / {formatMoney(b.limit)}</AppText>
+              </View>
+            ))}
+          </Pressable>
+        ) : null}
         {data?.supplier_payable > 0 ? (
           <Pressable style={styles.card} onPress={() => router.push("/suppliers")}>
             <View style={styles.titleRow}><View style={[styles.dot, { backgroundColor: colors.brandPrimary }]} /><AppText style={styles.title}>{t("alerts.supplier")}</AppText></View>

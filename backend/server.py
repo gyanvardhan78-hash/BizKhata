@@ -4,8 +4,6 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
-from auth_helpers import (hash_password, verify_password, hash_code, smtp_configured, send_email,
-                          normalize_phone, phone_test_numbers, phone_login_enabled, send_sms_otp)
 from payments_config import (public_razorpay_status, get_razorpay_config, razorpay_request, RazorpayError,
                              verify_payment_link_signature, verify_webhook_signature)
 import os
@@ -25,7 +23,7 @@ import secrets
 from urllib.parse import urlencode, quote
 from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from typing import List, Optional, Literal
+from typing import Dict, List, Optional, Literal
 from datetime import datetime, timezone, timedelta, date
 
 ROOT_DIR = Path(__file__).parent
@@ -547,63 +545,6 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
 
-class RegisterIn(BaseModel):
-    name: str
-    email: EmailStr
-    password: str
-
-    @field_validator("name")
-    @classmethod
-    def name_ok(cls, v):
-        v = (v or "").strip()
-        if not v:
-            raise ValueError("Name required")
-        return v[:80]
-
-    @field_validator("password")
-    @classmethod
-    def pw_ok(cls, v):
-        if len(v or "") < 8 or len(v) > 128:
-            raise ValueError("Password must be 8 to 128 characters")
-        return v
-
-
-class LoginIn(BaseModel):
-    email: EmailStr
-    password: str
-
-
-class ForgotIn(BaseModel):
-    email: EmailStr
-
-
-class ResetIn(BaseModel):
-    email: EmailStr
-    code: str
-    new_password: str
-
-    @field_validator("new_password")
-    @classmethod
-    def pw_ok(cls, v):
-        if len(v or "") < 8 or len(v) > 128:
-            raise ValueError("Password must be 8 to 128 characters")
-        return v
-
-
-class ExchangeIn(BaseModel):
-    code: str
-
-
-def google_config() -> dict:
-    return {"client_id": (os.environ.get("GOOGLE_CLIENT_ID") or "").strip(),
-            "client_secret": (os.environ.get("GOOGLE_CLIENT_SECRET") or "").strip()}
-
-
-def google_configured() -> bool:
-    c = google_config()
-    return bool(c["client_id"] and c["client_secret"])
-
-
 async def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
     await db.user_sessions.insert_one({"session_token": token, "user_id": user_id,
@@ -615,169 +556,13 @@ def is_owner_email(email: str) -> bool:
     return (email or "").strip().lower() == OWNER_EMAIL
 
 
-async def check_lock(email: str):
-    rec = await db.login_attempts.find_one({"email": email}, {"_id": 0})
-    if rec and rec.get("locked_until") and ensure_aware(rec["locked_until"]) > now_utc():
-        raise HTTPException(status_code=429, detail="too_many_attempts")
-
-
-async def register_failure(email: str):
-    rec = await db.login_attempts.find_one_and_update(
-        {"email": email}, {"$inc": {"count": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
-    if rec.get("count", 0) >= MAX_LOGIN_FAILS:
-        await db.login_attempts.update_one({"email": email},
-                                           {"$set": {"locked_until": now_utc() + timedelta(minutes=LOCK_MINUTES), "count": 0}})
-
-
-# --- public info the login screen needs ---
+# --- public info about how people sign in ---
 @api_router.get("/auth/config")
 async def auth_config():
-    return {"google": google_configured(), "email_reset": smtp_configured(), "phone": phone_login_enabled(),
-            "firebase": firebase_configured()}
+    return {"methods": ["google"], "firebase": True}
 
 
-# --- email + password ---
-@api_router.post("/auth/register")
-async def auth_register(payload: RegisterIn):
-    email = payload.email.lower()
-    if is_owner_email(email):
-        # the admin account may only be opened through Google, never with a password anyone could set
-        raise HTTPException(status_code=403, detail="owner_must_use_google")
-    if await db.users.find_one({"email": email}, {"_id": 0, "user_id": 1}):
-        raise HTTPException(status_code=400, detail="email_exists")
-    user = {"user_id": new_id("user"), "email": email, "name": payload.name, "picture": None, "role": "customer",
-            "password_hash": hash_password(payload.password), "email_verified": False,
-            "created_at": now_utc().isoformat()}
-    await db.users.insert_one(dict(user))
-    token = await create_session(user["user_id"])
-    return {"session_token": token, "user": public_user(user)}
-
-
-@api_router.post("/auth/login")
-async def auth_login(payload: LoginIn):
-    email = payload.email.lower()
-    if is_owner_email(email):
-        raise HTTPException(status_code=403, detail="owner_must_use_google")
-    await check_lock(email)
-    user = await db.users.find_one({"email": email}, {"_id": 0})
-    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
-        await register_failure(email)
-        raise HTTPException(status_code=401, detail="invalid_credentials")
-    await db.login_attempts.delete_one({"email": email})
-    token = await create_session(user["user_id"])
-    return {"session_token": token, "user": public_user(user)}
-
-
-@api_router.post("/auth/forgot")
-async def auth_forgot(payload: ForgotIn):
-    if not smtp_configured():
-        raise HTTPException(status_code=503, detail="email_not_configured")
-    email = payload.email.lower()
-    user = await db.users.find_one({"email": email}, {"_id": 0})
-    if user and user.get("password_hash") and not is_owner_email(email):
-        code = f"{secrets.randbelow(1000000):06d}"
-        await db.password_resets.update_one(
-            {"email": email},
-            {"$set": {"code_hash": hash_code(code), "attempts": 0,
-                      "expires_at": now_utc() + timedelta(minutes=RESET_MINUTES)}}, upsert=True)
-        try:
-            await send_email(email, f"{APP_NAME}: your password reset code",
-                             f"Your {APP_NAME} password reset code is {code}\n\nIt works for {RESET_MINUTES} minutes. "
-                             f"If you did not ask for this, ignore this email.")
-        except Exception as e:  # never reveal details to the caller
-            logger.error("Reset email failed: %s", e)
-    return {"ok": True}   # same answer whether or not the account exists
-
-
-@api_router.post("/auth/reset")
-async def auth_reset(payload: ResetIn):
-    email = payload.email.lower()
-    rec = await db.password_resets.find_one({"email": email}, {"_id": 0})
-    if not rec or ensure_aware(rec["expires_at"]) < now_utc() or rec.get("attempts", 0) >= 5:
-        raise HTTPException(status_code=400, detail="invalid_code")
-    if not hmac.compare_digest(rec["code_hash"], hash_code(payload.code.strip())):
-        await db.password_resets.update_one({"email": email}, {"$inc": {"attempts": 1}})
-        raise HTTPException(status_code=400, detail="invalid_code")
-    user = await db.users.find_one({"email": email}, {"_id": 0})
-    if not user or is_owner_email(email):
-        raise HTTPException(status_code=400, detail="invalid_code")
-    await db.users.update_one({"user_id": user["user_id"]},
-                              {"$set": {"password_hash": hash_password(payload.new_password), "email_verified": True}})
-    await db.user_sessions.delete_many({"user_id": user["user_id"]})   # sign out everywhere
-    await db.password_resets.delete_one({"email": email})
-    await db.login_attempts.delete_one({"email": email})
-    return {"ok": True}
-
-
-# --- phone number + OTP ---
-OTP_MINUTES = 5
-OTP_MAX_ATTEMPTS = 5
-OTP_RESEND_SECONDS = 30
-OTP_MAX_PER_HOUR = 3
-
-
-class PhoneSendIn(BaseModel):
-    phone: str
-
-
-class PhoneVerifyIn(BaseModel):
-    phone: str
-    code: str
-
-
-@api_router.post("/auth/phone/send")
-async def phone_send(payload: PhoneSendIn):
-    if not phone_login_enabled():
-        raise HTTPException(status_code=503, detail="phone_not_configured")
-    phone = normalize_phone(payload.phone)
-    if not phone:
-        raise HTTPException(status_code=400, detail="invalid_phone")
-    now = now_utc()
-    rec = await db.phone_otps.find_one({"phone": phone}, {"_id": 0}) or {}
-    sent_log = [ensure_aware(t) for t in rec.get("sent_at", []) if ensure_aware(t) > now - timedelta(hours=1)]
-    if sent_log and (now - max(sent_log)).total_seconds() < OTP_RESEND_SECONDS:
-        raise HTTPException(status_code=429, detail="wait_before_resend")
-    if len(sent_log) >= OTP_MAX_PER_HOUR:
-        raise HTTPException(status_code=429, detail="too_many_otps")
-    test_codes = phone_test_numbers()
-    code = test_codes.get(phone) or f"{secrets.randbelow(1000000):06d}"
-    if phone not in test_codes:
-        try:
-            await send_sms_otp(phone, code)
-        except Exception as e:
-            logger.error("SMS failed: %s", e)
-            raise HTTPException(status_code=502, detail="sms_failed")
-    await db.phone_otps.update_one(
-        {"phone": phone},
-        {"$set": {"code_hash": hash_code(code), "attempts": 0, "expires_at": now + timedelta(minutes=OTP_MINUTES),
-                  "sent_at": sent_log + [now]}}, upsert=True)
-    return {"ok": True, "resend_in": OTP_RESEND_SECONDS}
-
-
-@api_router.post("/auth/phone/verify")
-async def phone_verify(payload: PhoneVerifyIn):
-    phone = normalize_phone(payload.phone)
-    if not phone:
-        raise HTTPException(status_code=400, detail="invalid_phone")
-    rec = await db.phone_otps.find_one({"phone": phone}, {"_id": 0})
-    if (not rec or not rec.get("code_hash") or ensure_aware(rec["expires_at"]) < now_utc()
-            or rec.get("attempts", 0) >= OTP_MAX_ATTEMPTS):
-        raise HTTPException(status_code=400, detail="invalid_code")
-    if not hmac.compare_digest(rec["code_hash"], hash_code(payload.code.strip())):
-        await db.phone_otps.update_one({"phone": phone}, {"$inc": {"attempts": 1}})
-        raise HTTPException(status_code=400, detail="invalid_code")
-    # right code: it can never be used again (the send log stays so the hourly limit still counts)
-    await db.phone_otps.update_one({"phone": phone}, {"$unset": {"code_hash": ""}})
-    user = await db.users.find_one({"phone": phone}, {"_id": 0})
-    if not user:
-        user = {"user_id": new_id("user"), "phone": phone, "name": f"+{phone[:2]} {phone[2:]}", "picture": None,
-                "role": "customer", "phone_verified": True, "created_at": now_utc().isoformat()}
-        await db.users.insert_one(dict(user))
-    token = await create_session(user["user_id"])
-    return {"session_token": token, "user": public_user(user)}
-
-
-# --- Firebase sign-in (Google, email + password and phone all go through Firebase) ---
+# --- Google sign-in, through Firebase (the only way to sign in) ---
 # The app signs in with Firebase, then sends us Firebase's ID token. We check the token with Google
 # (Identity Toolkit "lookup"), find or create our own user, and return our normal session token.
 GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
@@ -945,30 +730,22 @@ async def firebase_check():
 
 @api_router.post("/auth/firebase")
 async def auth_firebase(payload: FirebaseIn):
+    """Sign in with Google (through Firebase). Google is the ONLY way in: other Firebase sign-in types are refused."""
     info = await verify_firebase_token(payload.id_token)
-    email, verified, phone = info["email"], info["email_verified"], info["phone"]
-    if email and is_owner_email(email) and not verified:
-        # the admin address only counts once its owner has proved it (Google does this automatically)
-        raise HTTPException(status_code=403, detail="owner_must_verify")
-    is_owner = bool(email and verified and is_owner_email(email))
+    email, verified = info["email"], info["email_verified"]
+    if info["provider"] != "google.com" or not email or not verified:
+        logger.warning("Refused non-Google sign-in (provider=%s)", info["provider"])
+        raise HTTPException(status_code=403, detail="google_only")
+    is_owner = is_owner_email(email)
 
     user = await db.users.find_one({"firebase_uid": info["uid"]}, {"_id": 0})
-    if not user and email and verified:
+    if not user:
         user = await db.users.find_one({"email": email}, {"_id": 0})   # same person, e.g. an older Google account
-        if user and user.get("password_hash") and not user.get("email_verified"):
-            # an old password nobody proved they own: remove it and sign that password's sessions out
-            await db.users.update_one({"user_id": user["user_id"]}, {"$unset": {"password_hash": ""}})
-            await db.user_sessions.delete_many({"user_id": user["user_id"]})
-    if not user and phone:
-        user = await db.users.find_one({"phone": phone.lstrip("+")}, {"_id": 0}) or await db.users.find_one({"phone": phone}, {"_id": 0})
-
-    name = (payload.name or info["name"] or (email.split("@")[0] if email else None) or phone or "Shop owner")[:80]
+    name = (payload.name or info["name"] or email.split("@")[0])[:80]
     if user:
-        upd = {"firebase_uid": info["uid"], "auth_provider": info["provider"]}
-        if verified and email:
-            upd["email_verified"] = True
-            if not user.get("email"):
-                upd["email"] = email
+        upd = {"firebase_uid": info["uid"], "auth_provider": "google.com", "email_verified": True}
+        if not user.get("email"):
+            upd["email"] = email
         if not user.get("name"):
             upd["name"] = name
         if info["picture"] and not user.get("picture"):
@@ -978,123 +755,10 @@ async def auth_firebase(payload: FirebaseIn):
         await db.users.update_one({"user_id": user["user_id"]}, {"$set": upd})
         user = {**user, **upd}
     else:
-        doc = {"user_id": new_id("user"), "firebase_uid": info["uid"], "auth_provider": info["provider"],
-               "name": name, "picture": info["picture"], "role": "owner" if is_owner else "customer",
-               "created_at": now_utc().isoformat()}
-        if email:
-            holder = await db.users.find_one({"email": email}, {"_id": 0, "user_id": 1})
-            if not holder:     # never share one email between two accounts
-                doc["email"] = email
-                doc["email_verified"] = verified
-        if phone:
-            doc["phone"] = phone.lstrip("+")
-            doc["phone_verified"] = True
-        await db.users.insert_one(dict(doc))
-        user = doc
-    token = await create_session(user["user_id"])
-    return {"session_token": token, "user": public_user(user)}
-
-
-# --- Google sign-in (our own Google project; the browser flow runs through this backend) ---
-async def google_exchange_code(code: str, redirect_uri: str) -> dict:
-    import httpx
-    c = google_config()
-    async with httpx.AsyncClient(timeout=20) as http:
-        r = await http.post(GOOGLE_TOKEN_URL, data={"code": code, "client_id": c["client_id"],
-                            "client_secret": c["client_secret"], "redirect_uri": redirect_uri,
-                            "grant_type": "authorization_code"})
-    if r.status_code != 200:
-        raise HTTPException(status_code=401, detail="google_exchange_failed")
-    return r.json()
-
-
-async def google_verify_id_token(id_token: str) -> dict:
-    import httpx
-    async with httpx.AsyncClient(timeout=20) as http:
-        r = await http.get(GOOGLE_TOKENINFO_URL, params={"id_token": id_token})
-    if r.status_code != 200:
-        raise HTTPException(status_code=401, detail="google_token_invalid")
-    info = r.json()
-    if info.get("aud") != google_config()["client_id"] or info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
-        raise HTTPException(status_code=401, detail="google_token_invalid")
-    if str(info.get("email_verified")).lower() != "true" or not info.get("email"):
-        raise HTTPException(status_code=401, detail="google_email_unverified")
-    return info
-
-
-def app_redirect_ok(url: str) -> bool:
-    return bool(url) and url.startswith(f"{APP_SCHEME}://")
-
-
-def _page(ok: bool, message: str, link: str) -> HTMLResponse:
-    color = "#16A34A" if ok else "#DC2626"
-    safe = link.replace('"', "%22")
-    return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{APP_NAME}</title><style>body{{font-family:Arial,sans-serif;text-align:center;padding:48px 24px;color:#0F172A}}h1{{color:{color}}}
-a{{display:inline-block;margin-top:24px;background:#2563EB;color:#fff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:700}}</style></head>
-<body><h1>{message}</h1><a href="{safe}">Open {APP_NAME}</a><script>setTimeout(function(){{window.location.href="{safe}";}},300);</script></body></html>""")
-
-
-@api_router.get("/auth/google/start")
-async def google_start(request: Request, redirect: str = Query(...)):
-    if not google_configured():
-        raise HTTPException(status_code=503, detail="google_not_configured")
-    if not app_redirect_ok(redirect):
-        raise HTTPException(status_code=400, detail="bad_redirect")
-    state = secrets.token_urlsafe(24)
-    await db.oauth_states.insert_one({"state": state, "redirect": redirect, "expires_at": now_utc() + timedelta(minutes=10)})
-    cb = f"{public_base_url(request)}/api/auth/google/callback"
-    qs = urlencode({"client_id": google_config()["client_id"], "redirect_uri": cb, "response_type": "code",
-                    "scope": "openid email profile", "state": state, "prompt": "select_account"})
-    from fastapi.responses import RedirectResponse
-    return RedirectResponse(f"{GOOGLE_AUTH_URL}?{qs}")
-
-
-@api_router.get("/auth/google/callback")
-async def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
-    rec = await db.oauth_states.find_one_and_delete({"state": state}, projection={"_id": 0}) if state else None
-    if not rec or ensure_aware(rec["expires_at"]) < now_utc():
-        return _page(False, "Sign-in expired. Please try again.", f"{APP_SCHEME}://auth-callback?error=expired")
-    back = rec["redirect"]
-    sep = "&" if "?" in back else "?"
-    if error or not code:
-        return _page(False, "Sign-in was cancelled.", f"{back}{sep}error=cancelled")
-    try:
-        tokens = await google_exchange_code(code, f"{public_base_url(request)}/api/auth/google/callback")
-        info = await google_verify_id_token(tokens.get("id_token", ""))
-    except HTTPException:
-        return _page(False, "Google sign-in failed.", f"{back}{sep}error=failed")
-    email = info["email"].strip().lower()
-    name = info.get("name") or email.split("@")[0]
-    role = "owner" if is_owner_email(email) else "customer"
-    existing = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing:
-        user_id = existing["user_id"]
-        upd = {"name": name, "picture": info.get("picture"), "role": role, "email_verified": True}
-        if existing.get("password_hash") and not existing.get("email_verified"):
-            # Someone may have signed up with this address before its real owner. The real owner proved
-            # the address through Google, so the unproven password is removed and old sessions end.
-            await db.users.update_one({"user_id": user_id}, {"$unset": {"password_hash": ""}})
-            await db.user_sessions.delete_many({"user_id": user_id})
-        await db.users.update_one({"user_id": user_id}, {"$set": upd})
-    else:
-        user_id = new_id("user")
-        await db.users.insert_one({"user_id": user_id, "email": email, "name": name, "picture": info.get("picture"),
-                                   "role": role, "email_verified": True, "created_at": now_utc().isoformat()})
-    one_time = secrets.token_urlsafe(24)
-    await db.login_codes.insert_one({"code_hash": hash_code(one_time), "user_id": user_id,
-                                     "expires_at": now_utc() + timedelta(minutes=2)})
-    return _page(True, "Signed in", f"{back}{sep}code={quote(one_time)}")
-
-
-@api_router.post("/auth/exchange")
-async def auth_exchange(payload: ExchangeIn):
-    rec = await db.login_codes.find_one_and_delete({"code_hash": hash_code(payload.code.strip())}, projection={"_id": 0})
-    if not rec or ensure_aware(rec["expires_at"]) < now_utc():
-        raise HTTPException(status_code=401, detail="invalid_code")
-    user = await db.users.find_one({"user_id": rec["user_id"]}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=401, detail="invalid_code")
+        user = {"user_id": new_id("user"), "firebase_uid": info["uid"], "auth_provider": "google.com", "email": email,
+                "email_verified": True, "name": name, "picture": info["picture"],
+                "role": "owner" if is_owner else "customer", "created_at": now_utc().isoformat()}
+        await db.users.insert_one(dict(user))
     token = await create_session(user["user_id"])
     return {"session_token": token, "user": public_user(user)}
 
@@ -2373,9 +2037,14 @@ async def alerts(user: dict = Depends(require_customer)):
     payable = round(sum(max(t["purchases"] - t["paid"], 0) for t in sup.values()), 2)
     slim = lambda rows: [{"id": p["id"], "name": p["name"], "quantity": p.get("quantity", 0), "unit": p.get("unit"),
                           "low_stock_level": p.get("low_stock_level", 0), "expiry_date": p.get("expiry_date")} for p in rows]
+    budget_alerts = []
+    if has_feature(await get_business(user), "budgeting"):
+        rep = await budget_report(uid, now_utc().strftime("%Y-%m"))
+        budget_alerts = [r for r in [rep["total"]] + rep["categories"] if r["status"] in ("warn", "over")]
     out = {"low_stock": slim(stock["low_stock"]), "expiring": slim(stock["expiring"]), "expired": slim(stock["expired"]),
-           "udhaar_overdue": overdue, "reminders_due": reminders, "overdue_days": days, "supplier_payable": payable}
-    out["count"] = len(out["low_stock"]) + len(out["expiring"]) + len(out["expired"]) + len(overdue) + len(
+           "udhaar_overdue": overdue, "reminders_due": reminders, "overdue_days": days, "supplier_payable": payable,
+           "budget_alerts": budget_alerts}
+    out["count"] = len(out["low_stock"]) + len(out["expiring"]) + len(out["expired"]) + len(overdue) + len(budget_alerts) + len(
         [r for r in reminders if r["customer_id"] not in {o["customer_id"] for o in overdue}])
     return out
 
@@ -2523,6 +2192,84 @@ async def payment_webhook(request: Request):
         if doc and int(ent.get("amount_paid", 0)) >= doc["amount"] * 100:
             await activate_payment(doc["id"], pay_ent.get("id"))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# BUDGET (Pro plan): a monthly limit overall and per expense category, with warnings
+# ---------------------------------------------------------------------------
+BUDGET_WARN_PERCENT = 80
+
+
+class BudgetIn(BaseModel):
+    monthly_total: Optional[float] = None
+    categories: Dict[str, float] = {}
+
+    @field_validator("monthly_total")
+    @classmethod
+    def total_ok(cls, v):
+        if v is None or v == 0:
+            return None
+        if v < 0 or v > 1e9:
+            raise ValueError("Budget must be between 0 and 1,000,000,000")
+        return round(float(v), 2)
+
+    @field_validator("categories")
+    @classmethod
+    def cats_ok(cls, v):
+        if len(v) > 40:
+            raise ValueError("Too many categories")
+        out = {}
+        for name, amount in v.items():
+            name = (name or "").strip()
+            if not name or len(name) > 40:
+                raise ValueError("Category name must be 1 to 40 characters")
+            if amount is None or amount < 0 or amount > 1e9:
+                raise ValueError("Budget must be between 0 and 1,000,000,000")
+            if amount > 0:
+                out[name] = round(float(amount), 2)
+        return out
+
+
+def _budget_row(name: str, limit: Optional[float], spent: float) -> dict:
+    if not limit:
+        return {"category": name, "limit": None, "spent": round(spent, 2), "percent": None, "remaining": None, "status": "none"}
+    pct = round(spent / limit * 100, 1)
+    status = "over" if spent > limit else "warn" if pct >= BUDGET_WARN_PERCENT else "ok"
+    return {"category": name, "limit": limit, "spent": round(spent, 2), "percent": pct,
+            "remaining": round(limit - spent, 2), "status": status}
+
+
+async def budget_report(uid: str, month: str) -> dict:
+    start, end = month_bounds(month)
+    bud = await db.budgets.find_one({"user_id": uid}, {"_id": 0}) or {}
+    exps = await db.expenses.find({"user_id": uid, "deleted_at": None, "date": {"$gte": start, "$lte": end}},
+                                  {"_id": 0, "category": 1, "amount": 1}).to_list(100000)
+    spent_by: dict = {}
+    for e in exps:
+        spent_by[e["category"]] = spent_by.get(e["category"], 0.0) + e["amount"]
+    limits = bud.get("categories") or {}
+    names = list(limits.keys()) + [c for c in spent_by if c not in limits]
+    rows = [_budget_row(n, limits.get(n), spent_by.get(n, 0.0)) for n in names]
+    rows.sort(key=lambda r: (r["status"] == "none", -(r["percent"] or 0), r["category"]))
+    total = _budget_row("__total__", bud.get("monthly_total"), sum(spent_by.values()))
+    return {"month": month, "total": total, "categories": rows, "has_budget": bool(bud.get("monthly_total") or limits)}
+
+
+@api_router.get("/budget")
+async def get_budget(month: Optional[str] = Query(None), user: dict = Depends(require_feature("budgeting"))):
+    month = month or now_utc().strftime("%Y-%m")
+    bud = await db.budgets.find_one({"user_id": user["user_id"]}, {"_id": 0}) or {}
+    rep = await budget_report(user["user_id"], month)
+    return {**rep, "limits": {"monthly_total": bud.get("monthly_total"), "categories": bud.get("categories") or {}}}
+
+
+@api_router.put("/budget")
+async def set_budget(payload: BudgetIn, user: dict = Depends(require_feature_edit("budgeting"))):
+    await db.budgets.update_one({"user_id": user["user_id"]},
+                                {"$set": {"monthly_total": payload.monthly_total, "categories": payload.categories,
+                                          "updated_at": now_utc().isoformat()}}, upsert=True)
+    await touch_active(user["user_id"])
+    return await get_budget(None, user)
 
 
 # ---------------------------------------------------------------------------
