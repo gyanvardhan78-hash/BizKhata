@@ -12,7 +12,7 @@ import { Icon } from "@/src/components/ui/icon";
 import { Input } from "@/src/components/ui/input";
 import { api } from "@/src/api/client";
 import { PhoneLogin } from "@/src/components/phone-login";
-import { fbEmailRegister, fbEmailSignIn, fbGoogle, firebaseErrorKey } from "@/src/firebase/auth";
+import { fbEmailRegister, fbEmailSignIn, fbGoogle, firebaseAvailable, firebaseErrorDetail, firebaseErrorKey } from "@/src/firebase/auth";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, radius, shadow1, spacing } from "@/src/theme";
@@ -26,7 +26,7 @@ export default function Login() {
   const { signInWithEmail, registerWithEmail, signInWithGoogle, signInWithFirebaseToken } = useAuth();
   const router = useRouter();
   const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ google: boolean; email_reset: boolean; phone: boolean; firebase: boolean }>("/auth/config"), retry: 1 });
-  const useFb = !!cfg?.firebase; // when Firebase is connected on the server, all sign-in goes through it
+  const useFb = firebaseAvailable; // on a phone, Google / email / phone ALWAYS go through Firebase
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [method, setMethod] = useState<"email" | "phone">("email");
   const [name, setName] = useState("");
@@ -35,6 +35,7 @@ export default function Login() {
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
 
   const explain = (e: any): string => {
     if (useFb && !e?.detail) {
@@ -43,6 +44,8 @@ export default function Login() {
     }
     const d = String(e?.detail ?? e?.message ?? "");
     if (d.includes("owner_must_verify")) return t("auth.err_owner_verify");
+    if (/firebase_(wrong_project|token_invalid|token_expired)/.test(d)) return t("auth.err_server_firebase");
+    if (d.includes("firebase_certs_unreachable")) return t("auth.err_server_down");
     if (d.includes("invalid_credentials")) return t("auth.err_invalid");
     if (d.includes("email_exists")) return t("auth.err_exists");
     if (d.includes("too_many_attempts")) return t("auth.err_locked");
@@ -57,6 +60,7 @@ export default function Login() {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return setError(t("auth.err_email"));
     if (password.length < 8) return setError(t("auth.err_pw"));
     setError("");
+    setDetail("");
     setBusy("email");
     try {
       if (useFb) {
@@ -66,6 +70,7 @@ export default function Login() {
       else await signInWithEmail(em, password);
     } catch (e: any) {
       setError(explain(e));
+      setDetail(firebaseErrorDetail(e));
     } finally {
       setBusy(null);
     }
@@ -73,13 +78,17 @@ export default function Login() {
 
   const onGoogle = async () => {
     setError("");
+    setDetail("");
     setBusy("google");
     try {
       if (useFb) await signInWithFirebaseToken(await fbGoogle());
       else await signInWithGoogle();
     } catch (e: any) {
-      const msg = useFb && !e?.detail ? (firebaseErrorKey(e) === "cancelled" ? "" : t(firebaseErrorKey(e))) : String(e?.message).includes("cancel") ? "" : explain(e) || t("auth.err_google");
-      if (msg) setError(msg);
+      const msg = String(e?.message).includes("cancel") ? "" : explain(e);
+      if (msg) {
+        setError(msg);
+        setDetail(firebaseErrorDetail(e));
+      }
     } finally {
       setBusy(null);
     }
@@ -131,6 +140,7 @@ export default function Login() {
           </Pressable>
         </View>
         {error ? <AppText style={styles.error} testID="auth-error">{error}</AppText> : null}
+        {error && detail ? <AppText style={styles.detail} selectable testID="auth-detail">{t("auth.details")}: {detail}</AppText> : null}
         <Button label={mode === "signup" ? t("auth.signup_btn") : t("auth.login_btn")} onPress={onEmail} loading={busy === "email"} disabled={!!busy} testID="auth-submit" />
         {mode === "login" ? (
           <Pressable onPress={() => router.push("/forgot-password")} style={{ alignSelf: "center" }} testID="auth-forgot">
@@ -207,6 +217,7 @@ const useStyles = makeStyles((colors) => ({
   orRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
   orLine: { flex: 1, height: 1, backgroundColor: colors.divider },
   error: { color: colors.error, fontWeight: "700", fontSize: 14 },
+  detail: { color: colors.muted, fontSize: 12 },
   legalRow: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", alignItems: "center" },
   legalText: { color: colors.muted, fontSize: 13 },
   legalLink: { color: colors.brandPrimary, fontSize: 13, fontWeight: "700" },

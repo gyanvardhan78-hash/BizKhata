@@ -1,56 +1,41 @@
-# Firebase login setup (Dhan Rakshak)
+# Firebase login setup (Dhan Rakshak) - updated
 
-With Firebase connected, **Google, email + password, and phone-number** login all go through Firebase.
-The app signs in with Firebase, sends Firebase's proof to your server, and your server opens its own normal
-session (so plans, payments and data work exactly as before). If the Firebase variables are not set on Render,
-the app falls back to the older built-in login automatically.
+Google, email + password and phone login all go through Firebase. The app signs in with Firebase, then sends
+Firebase's proof to your server. The server checks the proof using **Google's public keys** (it downloads them
+itself), so **nothing has to be set on Render for Firebase any more**. No API key, no project id.
 
-## Step 1 - Register the app's fingerprints (this is what is missing right now)
-Your `google-services.json` has no Android client yet. Google sign-in and phone login will not work until the
-app's signing fingerprints are added.
-1. Firebase Console > your project > the gear icon > **Project settings** > **Your apps** > the Android app
-   `com.dhanrakshak.app`.
-2. **Add fingerprint** twice, with exactly these (they belong to the key the GitHub build signs with):
+## What to do on Render
+- **Delete** `FIREBASE_API_KEY` (it is not used any more).
+- `FIREBASE_PROJECT_ID`: delete it, or leave it exactly as `dhan-rakhsak`. A wrong value can no longer break login.
+- Redeploy, then open `https://YOUR-RENDER-ADDRESS/api/auth/firebase/check` in a browser. You want:
+  `"certs_reachable": true` and `"certs_readable": true`.
+
+## Still needed in the Firebase Console (one time)
+1. **Fingerprints** (Project settings > Your apps > Android `com.dhanrakshak.app` > Add fingerprint):
    - SHA-1:   `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`
    - SHA-256: `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C`
-3. Click **Download google-services.json** again and replace `frontend/google-services.json` in your repo.
-   (The new file now contains an Android entry with `certificate_hash`.)
-4. When you later publish on the Play Store, Google re-signs the app. Then also add the **App signing key
-   SHA-1/SHA-256** shown in Play Console (Setup > App signing) and download the file again.
+   Then **download google-services.json again** and replace `frontend/google-services.json` in your repo.
+   It must now contain an Android entry with `certificate_hash`. Rebuild the APK after replacing it.
+2. Authentication > Sign-in method: enable **Email/Password**, **Google** and **Phone**.
+3. Phone testing with no SMS: Phone provider > *Phone numbers for testing* > add `+91 99999 00001` with code `123456`.
+   Real SMS can need Firebase's pay-as-you-go plan; test numbers are free. Test with a test number first.
+4. Authentication > Templates: set the sender name to "Dhan Rakshak" and the language.
 
-## Step 2 - Switch on the three sign-in methods
-Firebase Console > **Authentication** > **Sign-in method**: enable **Email/Password**, **Google** (choose your
-support email) and **Phone**.
-- **Phone testing without SMS cost:** Phone provider > *Phone numbers for testing* > add a number and a code
-  (for example +91 99999 00001 and 123456). Those work with no real SMS.
-- **Real SMS:** Firebase may require the **Blaze (pay-as-you-go)** plan for real SMS beyond a small free quota.
-  Check Firebase's current pricing page. Indian SMS rules (DLT) are handled by Firebase/Google, not by you.
-- Authentication > **Templates**: set the sender name to "Dhan Rakshak" and choose Hindi/English for the
-  verification and password-reset emails.
+## If a login fails: read the small grey "Technical detail" line under the red message
+| Detail shown | Meaning | Fix |
+|---|---|---|
+| `auth/missing-client-identifier`, `app-not-authorized`, `invalid-app-credential` | Firebase does not recognise this app build | Step 1 above: add SHA-1 and SHA-256, re-download google-services.json, rebuild |
+| `auth/operation-not-allowed` | Phone (or the method) is switched off / region blocked | Step 2; Authentication > Settings > SMS region policy |
+| `auth/quota-exceeded`, `billing...` | SMS limit or billing | Use a test number, or enable billing |
+| `DEVELOPER_ERROR` or `10` (Google) | Fingerprint missing for Google sign-in | Step 1 |
+| `auth/invalid-credential` | Wrong email/password | Retype; or this email only has a Google login (no password) |
+| `firebase_token_invalid` / `firebase_wrong_project` | Our server refused Firebase's proof | Open the `/api/auth/firebase/check` page; send me the Render log line "Firebase token rejected" |
+| `firebase_certs_unreachable` | Render could not download Google's keys | Wait a minute and retry; check the check page |
 
-## Step 3 - Tell your server about Firebase (Render > Environment)
-- `FIREBASE_PROJECT_ID` = `dhan-rakhsak`
-- `FIREBASE_API_KEY` = a **server key**: Google Cloud Console > APIs & Services > Credentials > Create credentials >
-  API key. Restrict it under *API restrictions* to **Identity Toolkit API** only (do not set an Android restriction,
-  because your server is not an Android app). Paste that key here.
-Redeploy, then open `https://YOUR-RENDER-ADDRESS/api/auth/config`. It must show `"firebase": true`.
-
-## Step 4 - Build and test
-Push the new files, run the APK build, install, and check:
-1. Sign up with email and password; the verification email arrives; log out and log in again.
-2. Forgot password: a reset link arrives by email (Firebase sends it; no SMTP needed any more).
-3. Continue with Google: pick an account and land in the app once.
-4. Phone: use a test number first, then a real one.
-Stock shows `b11`, Settings shows "build 11".
-
-## How the safety rules work
-- Your admin email only becomes admin after it is **verified** (Google does this automatically). A password
-  account on that address that was never verified is refused.
-- An unverified email never opens someone else's existing account.
-- Older users keep their data: signing in with the same verified Google email opens the same account.
-
-## If something fails
-- Google says "developer error" / "code 10": the fingerprints in Step 1 are missing or the old
-  google-services.json is still in the repo.
-- Phone says "app not authorized": same cause (SHA-256) or Phone is not enabled.
-- `/api/auth/config` shows `"firebase": false`: the two Render variables are missing or Render was not redeployed.
+## Good to know
+- **Forgot password only works for accounts that HAVE a password.** If you created your account with
+  "Continue with Google", there is no password and Firebase sends no email. Use Continue with Google.
+  (Firebase also hides whether an email exists, so it says "sent" either way.)
+- Reset and verification emails come from Firebase and often land in **spam** the first time.
+- Your admin email only becomes admin after it is verified (Google does this automatically).
+- Keep the GitHub repo private.

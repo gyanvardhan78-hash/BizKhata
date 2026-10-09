@@ -624,7 +624,12 @@
     "reset_link_sent": "If this email has an account, a password reset link has been sent. Please check your inbox and spam folder.",
     "verify_sent": "We sent a verification link to your email.",
     "err_owner_verify": "Please verify this email first (open the link we emailed), or use Continue with Google.",
-    "send_link": "Send reset link"
+    "send_link": "Send reset link",
+    "details": "Technical detail",
+    "err_unknown": "Sign-in failed. Please try again.",
+    "err_server_firebase": "Our server could not confirm your sign-in. Please try again in a minute.",
+    "err_server_down": "Our server could not reach Google to verify your sign-in. Please try again in a minute.",
+    "reset_google_hint": "If you normally sign in with Google, you have no password: just use Continue with Google."
   },
   "about": {
     "title": "About",
@@ -654,7 +659,10 @@
     "err_many": "Too many OTP requests. Try again in an hour.",
     "err_sms": "Could not send the OTP. Please try again.",
     "err_code": "Wrong or expired OTP.",
-    "prefix": "+91"
+    "prefix": "+91",
+    "err_not_enabled": "Phone sign-in is switched off or blocked for this region in Firebase.",
+    "err_app": "Firebase could not verify this app (fingerprint or phone setup is incomplete).",
+    "err_quota": "Firebase cannot send more SMS right now (quota or billing). Try a test number."
   },
   "intro": {
     "skip": "Skip",

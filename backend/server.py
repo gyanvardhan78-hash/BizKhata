@@ -14,7 +14,9 @@ import csv
 import logging
 import calendar
 import base64
+import hashlib
 import hmac
+import json as jsonlib
 import re
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
@@ -778,7 +780,9 @@ async def phone_verify(payload: PhoneVerifyIn):
 # --- Firebase sign-in (Google, email + password and phone all go through Firebase) ---
 # The app signs in with Firebase, then sends us Firebase's ID token. We check the token with Google
 # (Identity Toolkit "lookup"), find or create our own user, and return our normal session token.
-FIREBASE_LOOKUP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:lookup"
+GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+DEFAULT_FIREBASE_PROJECT = "dhan-rakhsak"   # public id of your Firebase project (it is inside every app build)
+_certs_cache = {"certs": {}, "expires": 0.0}
 
 
 class FirebaseIn(BaseModel):
@@ -786,60 +790,161 @@ class FirebaseIn(BaseModel):
     name: Optional[str] = None
 
 
-def firebase_config() -> dict:
-    return {"project_id": (os.environ.get("FIREBASE_PROJECT_ID") or "").strip(),
-            "api_key": (os.environ.get("FIREBASE_API_KEY") or "").strip()}
+def firebase_project_ids() -> set:
+    """Project ids whose tokens we accept: the built-in one, plus FIREBASE_PROJECT_ID if you set it."""
+    ids = {DEFAULT_FIREBASE_PROJECT}
+    env = (os.environ.get("FIREBASE_PROJECT_ID") or "").strip()
+    if env:
+        ids.add(env)
+    return ids
 
 
 def firebase_configured() -> bool:
-    c = firebase_config()
-    return bool(c["project_id"] and c["api_key"])
+    return True   # nothing has to be set on Render any more; the checks below use Google's public keys
 
 
-def jwt_payload(token: str) -> dict:
-    """Reads (does NOT trust) the middle part of a JWT. Trust comes from firebase_lookup()."""
-    import json as _json
-    try:
-        part = token.split(".")[1]
-        part += "=" * (-len(part) % 4)
-        return _json.loads(base64.urlsafe_b64decode(part.encode()))
-    except Exception:
-        raise HTTPException(status_code=401, detail="firebase_token_invalid")
+def _b64url(part: str) -> bytes:
+    return base64.urlsafe_b64decode((part + "=" * (-len(part) % 4)).encode())
 
 
-async def firebase_lookup(id_token: str) -> dict:
-    """Asks Google whether this Firebase ID token is real and not expired. Returns the Firebase user record."""
+def _der(buf: bytes, pos: int):
+    """Reads one DER element: returns (tag, content_start, content_end)."""
+    tag, length = buf[pos], buf[pos + 1]
+    pos += 2
+    if length & 0x80:
+        n = length & 0x7F
+        length = int.from_bytes(buf[pos:pos + n], "big")
+        pos += n
+    return tag, pos, pos + length
+
+
+def _der_children(buf: bytes, start: int, end: int):
+    out, pos = [], start
+    while pos < end:
+        tag, s, e = _der(buf, pos)
+        out.append((tag, s, e))
+        pos = e
+    return out
+
+
+def rsa_key_from_pem(pem: str):
+    """Pulls the RSA public key (n, e) out of a PEM certificate. Pure Python, no extra package."""
+    body = "".join(line for line in pem.strip().splitlines() if "CERTIFICATE" not in line)
+    der = base64.b64decode(body)
+    _, s, e = _der(der, 0)                       # Certificate
+    tbs = _der_children(der, s, e)[0]            # tbsCertificate
+    kids = _der_children(der, tbs[1], tbs[2])
+    idx = 1 if kids[0][0] == 0xA0 else 0         # skip the optional version field
+    spki = kids[idx + 5]                         # serial, sigAlg, issuer, validity, subject, then the public key info
+    bit = _der_children(der, spki[1], spki[2])[1]
+    key_der = der[bit[1] + 1:bit[2]]             # BIT STRING without its "unused bits" byte
+    _, ks, ke = _der(key_der, 0)
+    ints = _der_children(key_der, ks, ke)
+    n = int.from_bytes(key_der[ints[0][1]:ints[0][2]], "big")
+    exp = int.from_bytes(key_der[ints[1][1]:ints[1][2]], "big")
+    return n, exp
+
+
+_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def rs256_verify(signing_input: bytes, signature: bytes, n: int, e: int) -> bool:
+    k = (n.bit_length() + 7) // 8
+    if len(signature) != k:
+        return False
+    em = pow(int.from_bytes(signature, "big"), e, n).to_bytes(k, "big")
+    t = _SHA256_PREFIX + hashlib.sha256(signing_input).digest()
+    pad = k - len(t) - 3
+    if pad < 8:
+        return False
+    return hmac.compare_digest(em, b"\x00\x01" + b"\xff" * pad + b"\x00" + t)
+
+
+async def get_google_certs(force: bool = False) -> dict:
+    """Google's public signing certificates for Firebase tokens (cached while Google says they are valid)."""
+    now = now_utc().timestamp()
+    if not force and _certs_cache["certs"] and now < _certs_cache["expires"]:
+        return _certs_cache["certs"]
     import httpx
-    async with httpx.AsyncClient(timeout=20) as http:
-        r = await http.post(FIREBASE_LOOKUP_URL, params={"key": firebase_config()["api_key"]}, json={"idToken": id_token})
+    try:
+        async with httpx.AsyncClient(timeout=15) as http:
+            r = await http.get(GOOGLE_CERTS_URL)
+    except Exception as ex:
+        logger.error("Could not reach Google certificates: %s", ex)
+        if _certs_cache["certs"]:
+            return _certs_cache["certs"]
+        raise HTTPException(status_code=503, detail="firebase_certs_unreachable")
     if r.status_code != 200:
-        raise HTTPException(status_code=401, detail="firebase_token_invalid")
-    users = (r.json() or {}).get("users") or []
-    if not users:
-        raise HTTPException(status_code=401, detail="firebase_token_invalid")
-    return users[0]
+        if _certs_cache["certs"]:
+            return _certs_cache["certs"]
+        raise HTTPException(status_code=503, detail="firebase_certs_unreachable")
+    m = re.search(r"max-age=(\d+)", r.headers.get("cache-control", ""))
+    _certs_cache["certs"] = r.json()
+    _certs_cache["expires"] = now + (int(m.group(1)) if m else 3600)
+    return _certs_cache["certs"]
+
+
+def _reject(code: str, why: str):
+    logger.warning("Firebase token rejected (%s): %s", code, why)
+    raise HTTPException(status_code=401, detail=code)
 
 
 async def verify_firebase_token(id_token: str) -> dict:
-    cfg = firebase_config()
-    pl = jwt_payload(id_token)
-    if (pl.get("aud") != cfg["project_id"] or pl.get("iss") != f"https://securetoken.google.com/{cfg['project_id']}"
-            or not pl.get("sub") or int(pl.get("exp", 0)) <= int(now_utc().timestamp())):
-        raise HTTPException(status_code=401, detail="firebase_token_invalid")
-    rec = await firebase_lookup(id_token)
-    if rec.get("disabled") or rec.get("localId") != pl["sub"]:
-        raise HTTPException(status_code=401, detail="firebase_token_invalid")
-    email = (rec.get("email") or pl.get("email") or "").strip().lower() or None
+    parts = (id_token or "").split(".")
+    if len(parts) != 3:
+        _reject("firebase_token_invalid", "not a JWT")
+    try:
+        header = jsonlib.loads(_b64url(parts[0]))
+        pl = jsonlib.loads(_b64url(parts[1]))
+        sig = _b64url(parts[2])
+    except Exception:
+        _reject("firebase_token_invalid", "unreadable")
+    if header.get("alg") != "RS256" or not header.get("kid"):
+        _reject("firebase_token_invalid", f"bad header {header.get('alg')}")
+    certs = await get_google_certs()
+    pem = certs.get(header["kid"])
+    if not pem:
+        pem = (await get_google_certs(force=True)).get(header["kid"])
+    if not pem:
+        _reject("firebase_token_invalid", "unknown signing key id")
+    try:
+        n, e = rsa_key_from_pem(pem)
+    except Exception as ex:
+        logger.error("Could not read Google certificate: %s", ex)
+        raise HTTPException(status_code=503, detail="firebase_certs_unreachable")
+    if not rs256_verify(f"{parts[0]}.{parts[1]}".encode(), sig, n, e):
+        _reject("firebase_token_invalid", "signature does not match")
+    now = int(now_utc().timestamp())
+    aud = pl.get("aud")
+    if aud not in firebase_project_ids() or pl.get("iss") != f"https://securetoken.google.com/{aud}":
+        _reject("firebase_wrong_project", f"token is for project {aud!r}, server accepts {sorted(firebase_project_ids())}")
+    if int(pl.get("exp", 0)) <= now:
+        _reject("firebase_token_expired", "expired")
+    if int(pl.get("iat", 0)) > now + 300 or not pl.get("sub") or len(str(pl["sub"])) > 128:
+        _reject("firebase_token_invalid", "bad iat/sub")
+    email = (pl.get("email") or "").strip().lower() or None
     return {"uid": pl["sub"], "provider": (pl.get("firebase") or {}).get("sign_in_provider"),
-            "email": email, "email_verified": bool(rec.get("emailVerified")),
-            "phone": rec.get("phoneNumber") or pl.get("phone_number"),
-            "name": rec.get("displayName") or pl.get("name"), "picture": rec.get("photoUrl") or pl.get("picture")}
+            "email": email, "email_verified": bool(pl.get("email_verified")),
+            "phone": pl.get("phone_number"), "name": pl.get("name"), "picture": pl.get("picture")}
+
+
+@api_router.get("/auth/firebase/check")
+async def firebase_check():
+    """Open this address in a browser to see whether the server can verify Firebase logins. Reveals no secrets."""
+    out = {"projects_accepted": sorted(firebase_project_ids()), "certs_reachable": False, "cert_count": 0, "certs_readable": False}
+    try:
+        certs = await get_google_certs(force=True)
+        out.update(certs_reachable=True, cert_count=len(certs))
+        out["certs_readable"] = all(rsa_key_from_pem(p)[0] > 0 for p in certs.values())
+    except HTTPException as ex:
+        out["error"] = ex.detail
+    except Exception as ex:
+        out["error"] = f"certificate_parse_failed: {ex}"
+    return out
 
 
 @api_router.post("/auth/firebase")
 async def auth_firebase(payload: FirebaseIn):
-    if not firebase_configured():
-        raise HTTPException(status_code=503, detail="firebase_not_configured")
     info = await verify_firebase_token(payload.id_token)
     email, verified, phone = info["email"], info["email_verified"], info["phone"]
     if email and is_owner_email(email) and not verified:

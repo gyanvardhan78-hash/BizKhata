@@ -7,9 +7,8 @@ import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { ScreenHeader } from "@/src/components/ui/header";
-import { useQuery } from "@tanstack/react-query";
 import { api } from "@/src/api/client";
-import { fbSendPasswordReset, firebaseErrorKey } from "@/src/firebase/auth";
+import { fbSendPasswordReset, firebaseAvailable, firebaseErrorKey } from "@/src/firebase/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, spacing } from "@/src/theme";
 
@@ -18,8 +17,7 @@ export default function ForgotPassword() {
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const router = useRouter();
-  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ firebase: boolean }>("/auth/config"), retry: 1 });
-  const useFb = !!cfg?.firebase;
+  const useFb = firebaseAvailable;
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -38,7 +36,7 @@ export default function ForgotPassword() {
         // Firebase e-mails the reset link itself
         await fbSendPasswordReset(email);
         setStep(3);
-        say(t("auth.reset_link_sent"));
+        say(`${t("auth.reset_link_sent")} ${t("auth.reset_google_hint")}`);
         return;
       }
       await api("/auth/forgot", { method: "POST", body: { email: email.trim() } });

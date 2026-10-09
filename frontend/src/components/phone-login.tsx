@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Pressable, View } from "react-native";
 
 import { AppText } from "@/src/components/ui/text";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { api } from "@/src/api/client";
-import { PhoneConfirmation, fbOnUser, fbPhoneStart, firebaseErrorKey } from "@/src/firebase/auth";
+import { PhoneConfirmation, fbOnUser, fbPhoneStart, firebaseAvailable, firebaseErrorDetail, firebaseErrorKey } from "@/src/firebase/auth";
 import { useAuth } from "@/src/contexts/auth";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, spacing } from "@/src/theme";
@@ -18,8 +17,7 @@ export function PhoneLogin() {
   const styles = useStyles();
   const { t } = useI18n();
   const { signInWithPhone, signInWithFirebaseToken } = useAuth();
-  const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ firebase: boolean }>("/auth/config"), retry: 1 });
-  const useFb = !!cfg?.firebase;
+  const useFb = firebaseAvailable; // on a phone the number is always verified by Firebase
   const confirmation = useRef<PhoneConfirmation | null>(null);
   const exchanging = useRef(false);
   const [phone, setPhone] = useState("");
@@ -27,6 +25,7 @@ export function PhoneLogin() {
   const [step, setStep] = useState<1 | 2>(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
   const [wait, setWait] = useState(0);
 
   useEffect(() => {
@@ -38,6 +37,8 @@ export function PhoneLogin() {
   const explain = (e: any) => {
     if (useFb && !e?.detail) return t(firebaseErrorKey(e));
     const d = String(e?.detail ?? "");
+    if (/firebase_(wrong_project|token_invalid|token_expired)/.test(d)) return t("auth.err_server_firebase");
+    if (d.includes("firebase_certs_unreachable")) return t("auth.err_server_down");
     if (d.includes("invalid_phone")) return t("phone.err_invalid");
     if (d.includes("wait_before_resend")) return t("phone.err_wait");
     if (d.includes("too_many_otps")) return t("phone.err_many");
@@ -49,6 +50,7 @@ export function PhoneLogin() {
   const send = async () => {
     if (phone.length !== 10) return setError(t("phone.err_invalid"));
     setError("");
+    setDetail("");
     setBusy(true);
     try {
       if (useFb) {
@@ -64,6 +66,7 @@ export function PhoneLogin() {
       }
     } catch (e: any) {
       setError(explain(e));
+      setDetail(firebaseErrorDetail(e));
     } finally {
       setBusy(false);
     }
@@ -82,6 +85,7 @@ export function PhoneLogin() {
     } catch (e: any) {
       exchanging.current = false;
       setError(explain(e));
+      setDetail(firebaseErrorDetail(e));
     } finally {
       setBusy(false);
     }
@@ -118,6 +122,7 @@ export function PhoneLogin() {
         </>
       ) : null}
       {error ? <AppText style={styles.error} testID="phone-error">{error}</AppText> : null}
+      {error && detail ? <AppText style={styles.detail} selectable testID="phone-detail">{t("auth.details")}: {detail}</AppText> : null}
       {step === 1 ? (
         <Button label={t("phone.send")} onPress={send} loading={busy} disabled={phone.length !== 10} testID="phone-send" />
       ) : (
@@ -143,6 +148,7 @@ const useStyles = makeStyles((colors) => ({
   prefixText: { fontWeight: "800", color: colors.onSurface, fontSize: 16 },
   muted: { color: colors.muted, fontSize: 14 },
   error: { color: colors.error, fontWeight: "700", fontSize: 14 },
+  detail: { color: colors.muted, fontSize: 12 },
   links: { flexDirection: "row", justifyContent: "space-between" },
   link: { color: colors.brandPrimary, fontWeight: "700", fontSize: 14 },
 }));

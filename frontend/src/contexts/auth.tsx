@@ -104,7 +104,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Firebase did the sign-in (Google / email / phone). We give its token to our server for our own session.
   const signInWithFirebaseToken = useCallback(
     async (idToken: string, name?: string) => {
-      await applySession(await api<SessionRes>("/auth/firebase", { method: "POST", body: { id_token: idToken, name: name?.trim() || null } }));
+      try {
+        await applySession(await api<SessionRes>("/auth/firebase", { method: "POST", body: { id_token: idToken, name: name?.trim() || null } }));
+      } catch (e) {
+        await fbSignOut(); // leave Firebase clean so the next try starts fresh
+        throw e;
+      }
     },
     [applySession],
   );
