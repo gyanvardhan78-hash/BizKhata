@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
+from gst import GST_RATES, GST_STATES, amount_in_words, compute_gst, gstin_state, valid_gstin
 from payments_config import (public_razorpay_status, get_razorpay_config, razorpay_request, RazorpayError,
                              verify_payment_link_signature, verify_webhook_signature)
 import os
@@ -302,6 +303,31 @@ class SettingsIn(BaseModel):
     udhaar_overdue_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
+class GstSettingsIn(BaseModel):
+    enabled: bool
+    scheme: Literal["regular", "composition"] = "regular"
+    gstin: Optional[str] = None
+    prices_include_gst: bool = True
+
+    @field_validator("gstin")
+    @classmethod
+    def gstin_clean(cls, v):
+        return (v or "").strip().upper() or None
+
+
+class GstPreviewItem(BaseModel):
+    product_id: Optional[str] = None
+    quantity: float
+    price: float
+    gst_rate: Optional[float] = None
+
+
+class GstPreviewIn(BaseModel):
+    items: List[GstPreviewItem] = Field(min_length=1, max_length=100)
+    discount: float = 0
+    customer_id: Optional[str] = None
+
+
 class BillDetailsIn(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
@@ -336,6 +362,17 @@ class CustomerIn(BaseModel):
     phone: Optional[str] = None
     note: Optional[str] = None
     remind_on: Optional[str] = None
+    gstin: Optional[str] = None
+
+    @field_validator("gstin")
+    @classmethod
+    def gstin_ok(cls, v):
+        v = (v or "").strip().upper()
+        if not v:
+            return None
+        if not valid_gstin(v):
+            raise ValueError("GSTIN is not valid")
+        return v
 
     @field_validator("remind_on")
     @classmethod
@@ -422,6 +459,23 @@ class BillItemIn(BaseModel):
     unit: Optional[str] = None
     quantity: float
     price: float
+    gst_rate: Optional[float] = None
+    hsn: Optional[str] = None
+
+    @field_validator("gst_rate")
+    @classmethod
+    def item_rate_ok(cls, v):
+        if v is None:
+            return None
+        if float(v) not in [float(r) for r in GST_RATES]:
+            raise ValueError("GST rate must be one of 0, 0.25, 3, 5, 12, 18, 28")
+        return float(v)
+
+    @field_validator("hsn")
+    @classmethod
+    def item_hsn_ok(cls, v):
+        v = (v or "").strip()
+        return v if v.isdigit() and 4 <= len(v) <= 8 else None
 
     @field_validator("name")
     @classmethod
@@ -494,6 +548,27 @@ class ProductIn(BaseModel):
     batch_number: Optional[str] = None
     expiry_date: Optional[str] = None
     barcode: Optional[str] = None
+    gst_rate: float = 0
+    hsn: Optional[str] = None
+
+    @field_validator("gst_rate")
+    @classmethod
+    def gst_rate_ok(cls, v):
+        if v is None:
+            return 0
+        if float(v) not in [float(r) for r in GST_RATES]:
+            raise ValueError("GST rate must be one of 0, 0.25, 3, 5, 12, 18, 28")
+        return float(v)
+
+    @field_validator("hsn")
+    @classmethod
+    def hsn_ok(cls, v):
+        v = (v or "").strip()
+        if not v:
+            return None
+        if not v.isdigit() or not 4 <= len(v) <= 8:
+            raise ValueError("HSN/SAC must be 4 to 8 digits")
+        return v
 
     @field_validator("name")
     @classmethod
@@ -1388,7 +1463,7 @@ async def create_customer(payload: CustomerIn, user: dict = Depends(require_feat
         raise HTTPException(status_code=400, detail="customer_exists")
     doc = {"id": new_id("cust"), "user_id": uid, "name": payload.name, "name_lower": payload.name.lower(),
            "phone": payload.phone, "note": payload.note, "remind_on": payload.remind_on,
-           "created_at": now_utc().isoformat(), "deleted_at": None}
+           "gstin": payload.gstin, "created_at": now_utc().isoformat(), "deleted_at": None}
     await db.customers.insert_one(dict(doc))
     await touch_active(uid)
     doc.pop("_id", None)
@@ -1403,7 +1478,7 @@ async def update_customer(customer_id: str, payload: CustomerIn, user: dict = De
     if not existing:
         raise HTTPException(status_code=404, detail="Customer not found")
     upd = {"name": payload.name, "name_lower": payload.name.lower(), "phone": payload.phone, "note": payload.note,
-           "remind_on": payload.remind_on}
+           "remind_on": payload.remind_on, "gstin": payload.gstin}
     await db.customers.update_one({"id": customer_id, "user_id": uid}, {"$set": upd})
     # keep old records readable under the new name
     await db.sales.update_many({"user_id": uid, "customer_id": customer_id}, {"$set": {"customer_name": payload.name}})
@@ -1524,7 +1599,10 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_feature_edit
         items.append({"product_id": it.product_id, "name": it.name,
                       "unit": it.unit or (product or {}).get("unit"),
                       "quantity": it.quantity, "price": it.price,
-                      "amount": round(it.quantity * it.price, 2)})
+                      "amount": round(it.quantity * it.price, 2),
+                      # a stocked product always uses ITS tax rate; a typed-in item uses the rate given
+                      "gst_rate": float((product or {}).get("gst_rate", 0) if product else (it.gst_rate or 0)),
+                      "hsn": (product or {}).get("hsn") if product else it.hsn})
 
     if await block_oversell_enabled(uid):
         for pid, q in need.items():
@@ -1534,7 +1612,22 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_feature_edit
     subtotal = round(sum(i["amount"] for i in items), 2)
     if payload.discount > subtotal:
         raise HTTPException(status_code=400, detail="discount_too_high")
-    total = round(subtotal - payload.discount, 2)
+    biz = await get_business(user) or {}
+    ctx = gst_context(biz, customer)
+    gst_block, invoice_type = None, "simple"
+    if ctx["on"]:
+        calc = compute_gst(items, payload.discount, ctx["inclusive"], ctx["scheme"], ctx["inter_state"])
+        for it, ln in zip(items, calc["lines"]):
+            it.update(amount=ln["gross"], taxable=ln["taxable"], cgst=ln["cgst"], sgst=ln["sgst"], igst=ln["igst"], line_total=ln["total"])
+        subtotal = calc["subtotal"]
+        total = calc["totals"]["total"]
+        invoice_type = "bill_of_supply" if ctx["scheme"] == "composition" else "tax_invoice"
+        gst_block = {"scheme": ctx["scheme"], "inclusive": ctx["inclusive"], "inter_state": ctx["inter_state"],
+                     "place_of_supply": ctx["place_of_supply"], "taxable": calc["totals"]["taxable"],
+                     "cgst": calc["totals"]["cgst"], "sgst": calc["totals"]["sgst"], "igst": calc["totals"]["igst"],
+                     "total_tax": calc["total_tax"]}
+    else:
+        total = round(subtotal - payload.discount, 2)
     if total <= 0:
         raise HTTPException(status_code=400, detail="Total must be greater than 0")
 
@@ -1548,7 +1641,11 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_feature_edit
             "subtotal": subtotal, "discount": payload.discount, "total": total,
             "payment_mode": payload.payment_mode, "customer_id": payload.customer_id,
             "customer_name": cust_name, "note": payload.note, "sale_id": sale_id,
+            "invoice_type": invoice_type, "total_words": amount_in_words(total),
+            "customer_gstin": (customer or {}).get("gstin"), "business_gstin": ctx["gstin"] if ctx["on"] else None,
             "created_at": ts, "deleted_at": None}
+    if gst_block:
+        bill["gst"] = gst_block
     sale = {"id": sale_id, "user_id": uid, "date": payload.date, "amount": total, "product_id": None,
             "quantity": None, "product_name": None, "payment_mode": payload.payment_mode,
             "customer_id": payload.customer_id, "customer_name": cust_name, "note": payload.note,
@@ -1567,7 +1664,10 @@ async def get_bill(bill_id: str, user: dict = Depends(require_feature("bills")))
         raise HTTPException(status_code=404, detail="Bill not found")
     biz = await get_business(user) or {}
     return {"bill": bill, "business": {"name": biz.get("name"), "phone": biz.get("bill_phone"),
-                                       "address": biz.get("bill_address"), "language": biz.get("language", "en")}}
+                                       "address": biz.get("bill_address"), "language": biz.get("language", "en"),
+                                       "gstin": (biz.get("gst") or {}).get("gstin") if (biz.get("gst") or {}).get("enabled") else None,
+                                       "state": GST_STATES.get(gstin_state((biz.get("gst") or {}).get("gstin")) or "")},
+            "place_of_supply_name": GST_STATES.get(((bill.get("gst") or {}).get("place_of_supply")) or "")}
 
 
 @api_router.delete("/bills/{bill_id}")
@@ -2270,6 +2370,109 @@ async def set_budget(payload: BudgetIn, user: dict = Depends(require_feature_edi
                                           "updated_at": now_utc().isoformat()}}, upsert=True)
     await touch_active(user["user_id"])
     return await get_budget(None, user)
+
+
+# ---------------------------------------------------------------------------
+# GST (Pro plan): tax invoices, bill of supply, and a monthly GST report
+# ---------------------------------------------------------------------------
+def gst_context(biz: dict, customer: Optional[dict]) -> dict:
+    cfg = (biz or {}).get("gst") or {}
+    on = bool(cfg.get("enabled")) and has_feature(biz, "gst")
+    biz_state = gstin_state(cfg.get("gstin"))
+    cust_state = gstin_state((customer or {}).get("gstin"))
+    return {"on": on, "scheme": cfg.get("scheme", "regular"), "inclusive": bool(cfg.get("prices_include_gst", True)),
+            "gstin": cfg.get("gstin"), "business_state": biz_state,
+            "inter_state": bool(biz_state and cust_state and biz_state != cust_state),
+            "place_of_supply": cust_state or biz_state}
+
+
+@api_router.put("/profile/gst")
+async def set_gst(payload: GstSettingsIn, user: dict = Depends(require_feature_edit("gst"))):
+    if payload.enabled and not valid_gstin(payload.gstin):
+        raise HTTPException(status_code=400, detail="gstin_invalid")
+    cfg = {"enabled": payload.enabled, "scheme": payload.scheme, "gstin": payload.gstin,
+           "prices_include_gst": payload.prices_include_gst}
+    await db.businesses.update_one({"user_id": user["user_id"]}, {"$set": {"gst": cfg}})
+    return cfg
+
+
+@api_router.post("/gst/preview")
+async def gst_preview(payload: GstPreviewIn, user: dict = Depends(require_feature("gst"))):
+    """Shows the tax split for a bill that is still being made. Uses exactly the same maths as saving the bill."""
+    uid = user["user_id"]
+    customer = await get_customer_or_400(uid, payload.customer_id) if payload.customer_id else None
+    biz = await get_business(user) or {}
+    ctx = gst_context(biz, customer)
+    lines = []
+    for it in payload.items:
+        rate = it.gst_rate or 0
+        if it.product_id:
+            prod = await db.products.find_one({"id": it.product_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+            rate = (prod or {}).get("gst_rate", 0)
+        lines.append({"quantity": it.quantity, "price": it.price, "gst_rate": rate})
+    subtotal = sum(round(l["quantity"] * l["price"], 2) for l in lines)
+    if payload.discount > subtotal + 0.005:
+        raise HTTPException(status_code=400, detail="discount_too_high")
+    calc = compute_gst(lines, payload.discount, ctx["inclusive"], ctx["scheme"], ctx["inter_state"])
+    return {**calc, "on": ctx["on"], "inter_state": ctx["inter_state"], "scheme": ctx["scheme"], "inclusive": ctx["inclusive"],
+            "place_of_supply": ctx["place_of_supply"]}
+
+
+async def build_gst_report(uid: str, month: str) -> dict:
+    start, end = month_bounds(month)
+    q = {"user_id": uid, "deleted_at": None, "date": {"$gte": start, "$lte": end}}
+    bills = await db.bills.find({**q, "gst": {"$exists": True}}, {"_id": 0}).to_list(100000)
+    by_rate, hsn, b2b = {}, {}, []
+    b2c = {"count": 0, "taxable": 0.0, "tax": 0.0, "total": 0.0}
+    tot = {"taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total": 0.0}
+    for b in bills:
+        g = b["gst"]
+        for it in b.get("items", []):
+            r = by_rate.setdefault(it.get("gst_rate", 0), {"rate": it.get("gst_rate", 0), "taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0})
+            for k in ("taxable", "cgst", "sgst", "igst"):
+                r[k] += it.get(k, 0)
+            h = hsn.setdefault((it.get("hsn") or "-", it.get("gst_rate", 0)),
+                               {"hsn": it.get("hsn") or "-", "rate": it.get("gst_rate", 0), "name": it["name"], "quantity": 0.0, "taxable": 0.0, "tax": 0.0})
+            h["quantity"] += it["quantity"]; h["taxable"] += it.get("taxable", 0)
+            h["tax"] += it.get("cgst", 0) + it.get("sgst", 0) + it.get("igst", 0)
+        for k in ("taxable", "cgst", "sgst", "igst"):
+            tot[k] += g.get(k, 0)
+        tot["total"] += b["total"]
+        if b.get("customer_gstin"):
+            b2b.append({"bill_no": b["bill_no"], "date": b["date"], "customer": b.get("customer_name"), "gstin": b["customer_gstin"],
+                        "place_of_supply": g.get("place_of_supply"), "taxable": g.get("taxable", 0), "tax": g.get("total_tax", 0), "total": b["total"]})
+        else:
+            b2c["count"] += 1; b2c["taxable"] += g.get("taxable", 0); b2c["tax"] += g.get("total_tax", 0); b2c["total"] += b["total"]
+    quick = await db.sales.find({**q, "bill_id": {"$exists": False}}, {"_id": 0, "amount": 1}).to_list(100000)
+    rnd = lambda d: {k: (round(v, 2) if isinstance(v, float) else v) for k, v in d.items()}
+    return {"month": month, "invoices": len(bills), "totals": rnd(tot), "total_tax": round(tot["cgst"] + tot["sgst"] + tot["igst"], 2),
+            "by_rate": [rnd(v) for _, v in sorted(by_rate.items())], "b2b": sorted(b2b, key=lambda x: (x["date"], x["bill_no"])),
+            "b2c": rnd(b2c), "hsn": [rnd(v) for _, v in sorted(hsn.items(), key=lambda kv: (kv[0][0], kv[0][1]))],
+            "quick_sales_excluded": {"count": len(quick), "amount": round(sum(x["amount"] for x in quick), 2)}}
+
+
+@api_router.get("/gst/report")
+async def gst_report(month: str = Query(...), user: dict = Depends(require_feature("gst"))):
+    return await build_gst_report(user["user_id"], month)
+
+
+@api_router.get("/gst/report/export")
+async def gst_report_export(month: str = Query(...), user: dict = Depends(require_feature("gst"))):
+    r = await build_gst_report(user["user_id"], month)
+    biz = await get_business(user) or {}
+    cfg = biz.get("gst") or {}
+    summary = [[f"{APP_NAME} GST summary", biz.get("name") or ""], ["GSTIN", cfg.get("gstin") or ""], ["Month", month],
+               ["Invoices", r["invoices"]], ["Taxable value", r["totals"]["taxable"]], ["CGST", r["totals"]["cgst"]],
+               ["SGST", r["totals"]["sgst"]], ["IGST", r["totals"]["igst"]], ["Total tax", r["total_tax"]],
+               ["Invoice value", r["totals"]["total"]], ["Quick sales not included (no tax split)", r["quick_sales_excluded"]["count"]],
+               ["Note", "A helper summary made from your bills. Check it with your accountant before filing."]]
+    sheets = [("Summary", summary),
+              ("By rate", [["GST rate %", "Taxable value", "CGST", "SGST", "IGST"]] + [[x["rate"], x["taxable"], x["cgst"], x["sgst"], x["igst"]] for x in r["by_rate"]]),
+              ("B2B invoices", [["Invoice", "Date", "Customer", "GSTIN", "Place of supply", "Taxable", "Tax", "Total"]] +
+               [[x["bill_no"], x["date"], x["customer"] or "", x["gstin"], x["place_of_supply"] or "", x["taxable"], x["tax"], x["total"]] for x in r["b2b"]]),
+              ("HSN summary", [["HSN/SAC", "GST rate %", "Item", "Quantity", "Taxable", "Tax"]] +
+               [[x["hsn"], x["rate"], x["name"], x["quantity"], x["taxable"], x["tax"]] for x in r["hsn"]])]
+    return {"filename": f"{APP_NAME.replace(' ', '')}-GST-{month}.xlsx", "content_base64": base64.b64encode(make_xlsx(sheets)).decode("ascii")}
 
 
 # ---------------------------------------------------------------------------

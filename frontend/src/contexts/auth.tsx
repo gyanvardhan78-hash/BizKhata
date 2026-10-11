@@ -29,6 +29,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Start-up: if a saved login exists, check it is still valid.
   useEffect(() => {
+    api("/auth/config").catch(() => {}); // wakes a sleeping free server early
     (async () => {
       try {
         const token = await loadToken();

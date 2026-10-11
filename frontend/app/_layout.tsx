@@ -1,6 +1,6 @@
 import "@/src/polyfill-platform";
-import { useEffect } from "react";
-import { ActivityIndicator, LogBox, View } from "react-native";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, LogBox, View, Text } from "react-native";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { useFonts } from "expo-font";
@@ -22,6 +22,13 @@ LogBox.ignoreAllLogs(true);
 
 function Splash({ overlay }: { overlay?: boolean }) {
   const { colors } = useTheme();
+  const { t } = useI18n();
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setSlow(true), 6000);
+    return () => clearTimeout(id);
+  }, []);
+  const hint = t("common.wake_hint");
   return (
     <View
       style={[
@@ -30,6 +37,11 @@ function Splash({ overlay }: { overlay?: boolean }) {
       ]}
     >
       <ActivityIndicator size="large" color={colors.brandPrimary} />
+      {slow ? (
+        <Text style={{ marginTop: 18, paddingHorizontal: 32, textAlign: "center", color: colors.muted, fontSize: 14 }}>
+          {hint.startsWith("common.") ? "Starting up the server. The first time can take up to a minute..." : hint}
+        </Text>
+      ) : null}
     </View>
   );
 }

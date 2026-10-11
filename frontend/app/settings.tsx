@@ -9,6 +9,7 @@ import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { Chips } from "@/src/components/ui/chips";
 import { Input } from "@/src/components/ui/input";
+import { useGate } from "@/src/hooks/useGate";
 import { REMINDER_HOURS, askNotificationPermission, loadReminderPrefs, refreshReminderFromServer, saveReminderPrefs } from "@/src/utils/reminders";
 import { Button } from "@/src/components/ui/button";
 import { useConfirm } from "@/src/components/ui/confirm";
@@ -71,6 +72,24 @@ export default function Settings() {
     await refreshReminderFromServer(t);
     toast.show(t(enabled ? "reminder.on_saved" : "reminder.off_saved"));
   };
+  const { has } = useGate();
+  const gstSaved = (profile?.business as any)?.gst ?? {};
+  const [gstEnabled, setGstEnabled] = useState(false);
+  const [gstin, setGstin] = useState("");
+  const [gstScheme, setGstScheme] = useState<"regular" | "composition">("regular");
+  const [gstIncl, setGstIncl] = useState(true);
+  useEffect(() => {
+    setGstEnabled(!!gstSaved.enabled);
+    setGstin(gstSaved.gstin ?? "");
+    setGstScheme(gstSaved.scheme === "composition" ? "composition" : "regular");
+    setGstIncl(gstSaved.prices_include_gst !== false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gstSaved.enabled, gstSaved.gstin, gstSaved.scheme, gstSaved.prices_include_gst]);
+  const gstMut = useMutation({
+    mutationFn: () => api("/profile/gst", { method: "PUT", body: { enabled: gstEnabled, gstin: gstin.trim().toUpperCase() || null, scheme: gstScheme, prices_include_gst: gstIncl } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: profileKey }); toast.show(t("gst.saved")); },
+    onError: (e: any) => toast.show(String(e?.detail).includes("gstin_invalid") ? t("gst.err_gstin") : t("toast.error"), "error"),
+  });
   const [billPhone, setBillPhone] = useState("");
   const [billAddress, setBillAddress] = useState("");
   useEffect(() => {
@@ -211,6 +230,38 @@ export default function Settings() {
                 </View>
               ) : null}
               <View style={styles.helpRow}><AppText style={styles.helpText}>{t("reminder.help")}</AppText></View>
+            </Section>
+
+            {/* GST */}
+            <Section title={t("gst.title")}>
+              {!has("gst") ? (
+                <ActionRow icon="lock-closed-outline" label={t("gst.pro_only")} onPress={() => router.push("/plans?need=gst")} testID="settings-gst-locked" />
+              ) : (
+                <View style={styles.formBox}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <AppText style={{ flex: 1, fontWeight: "700" }}>{t("gst.enable")}</AppText>
+                    <Switch value={gstEnabled} onValueChange={setGstEnabled} testID="settings-gst-enable" />
+                  </View>
+                  {gstEnabled ? (
+                    <>
+                      <Input label={t("gst.gstin")} value={gstin} onChangeText={(v) => setGstin(v.toUpperCase())} autoCapitalize="characters" maxLength={15} testID="settings-gstin" />
+                      <AppText style={styles.helpText}>{t("gst.gstin_help")}</AppText>
+                      <AppText style={styles.helpText}>{t("gst.scheme")}</AppText>
+                      <Chips options={[{ value: "regular", label: t("gst.regular") }, { value: "composition", label: t("gst.composition") }]} value={gstScheme} onChange={(v) => setGstScheme(v as any)} wrap testIDPrefix="gst-scheme" />
+                      {gstScheme === "regular" ? (
+                        <>
+                          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                            <AppText style={{ flex: 1, fontWeight: "700" }}>{t("gst.prices")}</AppText>
+                            <Switch value={gstIncl} onValueChange={setGstIncl} testID="settings-gst-incl" />
+                          </View>
+                          <AppText style={styles.helpText}>{t("gst.prices_help")}</AppText>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {canEdit ? <Button label={t("gst.save")} onPress={() => gstMut.mutate()} loading={gstMut.isPending} testID="settings-gst-save" /> : null}
+                </View>
+              )}
             </Section>
 
             {/* Bill details */}

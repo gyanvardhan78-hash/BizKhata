@@ -50,7 +50,7 @@ export default function BillView() {
     if (!data) return;
     setSharing(true);
     try {
-      await shareBillPdf(data.bill, data.business, t);
+      await shareBillPdf({ ...data.bill, place_of_supply_name: (data as any).place_of_supply_name }, data.business, t);
     } catch {
       toast.show(t("bill.pdf_failed"), "error");
     } finally {
@@ -71,6 +71,10 @@ export default function BillView() {
             <AppText style={styles.biz}>{biz?.name}</AppText>
             {biz?.address ? <AppText style={styles.muted}>{biz.address}</AppText> : null}
             {biz?.phone ? <AppText style={styles.muted}>{biz.phone}</AppText> : null}
+            {bill.gst && biz?.gstin ? <AppText style={styles.metaStrong}>{t("gst.gstin_label")}: {biz.gstin}</AppText> : null}
+            {bill.invoice_type === "tax_invoice" || bill.invoice_type === "bill_of_supply" ? (
+              <AppText style={styles.invType} testID="bill-invoice-type">{bill.invoice_type === "tax_invoice" ? t("gst.tax_invoice") : t("gst.bill_of_supply")}</AppText>
+            ) : null}
             <View style={styles.metaRow}>
               <View>
                 <AppText style={styles.metaStrong}>{t("bill.bill_no")} {bill.bill_no}</AppText>
@@ -80,6 +84,7 @@ export default function BillView() {
                 <View style={{ alignItems: "flex-end" }}>
                   <AppText style={styles.muted}>{t("bill.sold_to")}</AppText>
                   <AppText style={styles.metaStrong}>{bill.customer_name}</AppText>
+                  {bill.gst && bill.customer_gstin ? <AppText style={styles.muted}>{t("gst.gstin_label")}: {bill.customer_gstin}</AppText> : null}
                 </View>
               ) : null}
             </View>
@@ -92,7 +97,7 @@ export default function BillView() {
               <View key={idx} style={styles.tr}>
                 <View style={{ flex: 1 }}>
                   <AppText style={styles.td}>{i.name}</AppText>
-                  <AppText style={styles.muted}>{formatMoney(i.price)}</AppText>
+                  <AppText style={styles.muted}>{formatMoney(i.price)}{bill.gst && bill.gst.scheme === "regular" ? `  ·  ${t("gst.item_rate")} ${i.gst_rate ?? 0}%${i.hsn ? `  ·  ${t("gst.hsn_label")} ${i.hsn}` : ""}` : ""}</AppText>
                 </View>
                 <AppText style={[styles.td, styles.right, { width: 64 }]}>{Math.round(i.quantity * 1000) / 1000}{i.unit ? ` ${i.unit}` : ""}</AppText>
                 <AppText style={[styles.td, styles.right, { width: 84 }]}>{formatMoney(i.amount)}</AppText>
@@ -103,6 +108,19 @@ export default function BillView() {
                 <AppText style={styles.muted}>{t("bill.subtotal")}</AppText>
                 <AppText style={styles.td}>{formatMoney(bill.subtotal)}</AppText>
               </View>
+              {bill.gst && bill.gst.scheme === "regular" ? (
+                <>
+                  <View style={styles.totalLine}><AppText style={styles.muted}>{t("gst.taxable")}</AppText><AppText style={styles.td}>{formatMoney(bill.gst.taxable)}</AppText></View>
+                  {bill.gst.inter_state ? (
+                    <View style={styles.totalLine}><AppText style={styles.muted}>{t("gst.igst")}</AppText><AppText style={styles.td}>{formatMoney(bill.gst.igst)}</AppText></View>
+                  ) : (
+                    <>
+                      <View style={styles.totalLine}><AppText style={styles.muted}>{t("gst.cgst")}</AppText><AppText style={styles.td}>{formatMoney(bill.gst.cgst)}</AppText></View>
+                      <View style={styles.totalLine}><AppText style={styles.muted}>{t("gst.sgst")}</AppText><AppText style={styles.td}>{formatMoney(bill.gst.sgst)}</AppText></View>
+                    </>
+                  )}
+                </>
+              ) : null}
               {bill.discount > 0 ? (
                 <View style={styles.totalLine}>
                   <AppText style={styles.muted}>{t("bill.discount")}</AppText>
@@ -114,6 +132,7 @@ export default function BillView() {
                 <AppText style={styles.grandText} testID="bill-view-total">{formatMoney(bill.total)}</AppText>
               </View>
             </View>
+            {bill.gst && bill.total_words ? <AppText style={styles.words}>{t("gst.words")}: {bill.total_words}</AppText> : null}
             {bill.payment_mode === "credit" ? (
               <AppText style={styles.unpaid}>{t("bill.unpaid", { amount: formatMoney(bill.total) })}</AppText>
             ) : (
@@ -166,6 +185,8 @@ const useStyles = makeStyles((colors) => ({
   totalLine: { flexDirection: "row", justifyContent: "space-between" },
   grand: { borderTopWidth: 2, borderTopColor: colors.onSurface, paddingTop: spacing.sm, marginTop: spacing.xs },
   grandText: { fontSize: 20, fontWeight: "800", color: colors.onSurface },
+  invType: { fontSize: 13, fontWeight: "800", color: colors.brandPrimary, marginTop: spacing.xs },
+  words: { fontSize: 13, fontWeight: "700", color: colors.onSurface, marginTop: spacing.sm },
   unpaid: { color: colors.error, fontWeight: "800", marginTop: spacing.md },
   confirmBox: { backgroundColor: colors.surfaceSecondary, padding: spacing.lg, borderRadius: radius.md },
   footer: { padding: spacing.lg, borderTopWidth: 1, borderTopColor: colors.divider, backgroundColor: colors.surface },

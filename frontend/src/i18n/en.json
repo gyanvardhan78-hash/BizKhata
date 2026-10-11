@@ -33,7 +33,8 @@
     "clear": "Clear",
     "total": "Total",
     "apply": "Apply",
-    "none": "None"
+    "none": "None",
+    "wake_hint": "Starting up the server. The first time can take up to a minute..."
   },
   "login": {
     "tagline": "Simple bookkeeping for your shop",
@@ -570,7 +571,8 @@
     "view_plans": "View plans",
     "plan_expired_badge": "Plan expired. Renew now",
     "success_short": "Payment successful!",
-    "feat_budgeting": "Budget"
+    "feat_budgeting": "Budget",
+    "feat_gst": "GST invoices and reports"
   },
   "admin_rev": {
     "title": "Revenue",
@@ -693,5 +695,51 @@
     "alert_over": "Budget exceeded",
     "alert_near": "{percent}% of the budget is used",
     "tab": "Budget"
+  },
+  "gst": {
+    "title": "GST",
+    "enable": "Charge GST on bills",
+    "gstin": "Your GSTIN",
+    "gstin_help": "15 characters, for example 27AAPFU0939F1ZV",
+    "scheme": "Registration type",
+    "regular": "Regular (tax invoice)",
+    "composition": "Composition (no tax charged)",
+    "prices": "Prices you enter already include GST",
+    "prices_help": "Switch off if you type prices WITHOUT GST and want it added on top.",
+    "save": "Save GST settings",
+    "saved": "GST settings saved",
+    "err_gstin": "This GSTIN is not valid. Please check all 15 characters.",
+    "pro_only": "GST is part of the Pro plan",
+    "rate": "GST rate (%)",
+    "hsn": "HSN / SAC code (optional)",
+    "hsn_help": "4 to 8 digits. Needed on tax invoices of bigger shops.",
+    "customer_gstin": "Customer GSTIN (only for business customers)",
+    "customer_gstin_err": "This GSTIN is not valid.",
+    "taxable": "Taxable value",
+    "cgst": "CGST",
+    "sgst": "SGST",
+    "igst": "IGST",
+    "total_tax": "Total GST",
+    "item_rate": "GST",
+    "tax_invoice": "TAX INVOICE",
+    "bill_of_supply": "BILL OF SUPPLY",
+    "gstin_label": "GSTIN",
+    "place_of_supply": "Place of supply",
+    "hsn_label": "HSN",
+    "composition_note": "Composition taxable person, not eligible to collect tax on supplies.",
+    "words": "Amount in words",
+    "state_other": "Other state: IGST applies",
+    "report_title": "GST Report",
+    "report_card_sub": "Tax summary for your accountant",
+    "invoices_n": "{n} invoices",
+    "by_rate": "By GST rate",
+    "rate_col": "Rate",
+    "b2b": "Business customers (B2B)",
+    "b2c": "Other customers (B2C)",
+    "hsn_summary": "HSN summary",
+    "excluded": "{n} quick sales ({amount}) are not included because they have no tax split. Use New Bill for taxable sales.",
+    "disclaimer": "This is a helper summary made from your bills. Please check it with your accountant before filing any return.",
+    "none": "No GST bills this month.",
+    "total_invoice": "Invoice value"
   }
 }

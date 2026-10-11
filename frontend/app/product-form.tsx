@@ -50,6 +50,10 @@ export default function ProductForm() {
   const [barcode, setBarcode] = useState(barcodeParam ?? "");
   const [scanOpen, setScanOpen] = useState(false);
   const { gate } = useGate();
+  const { data: gstProfile } = useProfile();
+  const gstEnabled = !!(gstProfile?.business as any)?.gst?.enabled;
+  const [gstRate, setGstRate] = useState("0");
+  const [hsn, setHsn] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
 
@@ -64,6 +68,8 @@ export default function ProductForm() {
       setBatch(existing.batch_number ?? "");
       setExpiry(existing.expiry_date ?? "");
       setBarcode(existing.barcode ?? "");
+      setGstRate(String((existing as any).gst_rate ?? 0));
+      setHsn((existing as any).hsn ?? "");
       setLoaded(true);
     }
   }, [existing, loaded]);
@@ -80,6 +86,8 @@ export default function ProductForm() {
         batch_number: settings.batch_enabled ? batch.trim() || null : null,
         expiry_date: settings.expiry_enabled ? expiry.trim() || null : null,
         barcode: barcode.trim() || null,
+        gst_rate: parseFloat(gstRate) || 0,
+        hsn: hsn.trim() || null,
       };
       return isEdit ? api(`/products/${id}`, { method: "PUT", body }) : api("/products", { method: "POST", body });
     },
@@ -125,6 +133,14 @@ export default function ProductForm() {
           </View>
           <AppText style={{ fontSize: 12, opacity: 0.7 }}>{t("scan.barcode_help")}</AppText>
         </View>
+        {gstEnabled ? (
+          <View style={{ gap: 8 }}>
+            <AppText style={{ fontSize: 15, fontWeight: "700" }}>{t("gst.rate")}</AppText>
+            <Chips options={["0", "0.25", "3", "5", "12", "18", "28"].map((r) => ({ value: r, label: `${r}%` }))} value={gstRate} onChange={setGstRate} wrap testIDPrefix="product-gst-rate" />
+            <Input label={t("gst.hsn")} value={hsn} onChangeText={(v) => setHsn(v.replace(/\D/g, "").slice(0, 8))} keyboardType="number-pad" testID="product-hsn" />
+            <AppText style={{ fontSize: 12, opacity: 0.7 }}>{t("gst.hsn_help")}</AppText>
+          </View>
+        ) : null}
         <BarcodeScannerModal
           visible={scanOpen}
           onClose={() => setScanOpen(false)}

@@ -14,6 +14,7 @@ import { useToast } from "@/src/components/ui/toast";
 import { CustomersResp } from "@/src/components/customer-picker";
 import { api } from "@/src/api/client";
 import { useI18n } from "@/src/i18n";
+import { useProfile } from "@/src/hooks/useProfile";
 import { makeStyles, spacing } from "@/src/theme";
 
 export default function CustomerForm() {
@@ -33,6 +34,9 @@ export default function CustomerForm() {
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
   const [remindOn, setRemindOn] = useState("");
+  const [gstin, setGstin] = useState("");
+  const { data: gstProfile } = useProfile();
+  const gstEnabled = !!(gstProfile?.business as any)?.gst?.enabled;
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -43,6 +47,7 @@ export default function CustomerForm() {
       setPhone(existing.phone ?? "");
       setNote(existing.note ?? "");
       setRemindOn((existing as any).remind_on ?? "");
+      setGstin((existing as any).gstin ?? "");
       setLoaded(true);
     }
   }, [existing, loaded]);
@@ -53,6 +58,7 @@ export default function CustomerForm() {
     else if (d.includes("customer_has_balance")) toast.show(t("udhaar.has_balance"), "error");
     else if (d.includes("trial_ended")) toast.show(t("toast.trial_ended_edit"), "error");
     else if (d.includes("Reminder date")) toast.show(t("alerts.remind_help"), "error");
+    else if (d.includes("GSTIN")) toast.show(t("gst.customer_gstin_err"), "error");
     else toast.show(`${t("toast.error")}${d ? " (" + d + ")" : ""}`, "error");
   };
   const refresh = () => {
@@ -65,7 +71,7 @@ export default function CustomerForm() {
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { name: name.trim(), phone: phone.trim() || null, note: note.trim() || null, remind_on: remindOn.trim() || null };
+      const body = { name: name.trim(), phone: phone.trim() || null, note: note.trim() || null, remind_on: remindOn.trim() || null, gstin: gstin.trim().toUpperCase() || null };
       return isEdit ? api(`/customers/${id}`, { method: "PUT", body }) : api("/customers", { method: "POST", body });
     },
     onSuccess: () => {
@@ -105,6 +111,7 @@ export default function CustomerForm() {
         <Input label={t("udhaar.name")} value={name} onChangeText={setName} error={error} testID="customer-name" />
         <Input label={`${t("udhaar.phone")} (${t("common.optional")})`} value={phone} onChangeText={setPhone} keyboardType="phone-pad" testID="customer-phone" />
         <Input label={`${t("udhaar.note")} (${t("common.optional")})`} value={note} onChangeText={setNote} testID="customer-note" />
+        {gstEnabled ? <Input label={t("gst.customer_gstin")} value={gstin} onChangeText={(v) => setGstin(v.toUpperCase())} autoCapitalize="characters" maxLength={15} testID="customer-gstin" /> : null}
         <View style={{ gap: spacing.sm }}>
           <Input label={`${t("alerts.remind_on")} (${t("common.optional")})`} value={remindOn} onChangeText={setRemindOn} placeholder="YYYY-MM-DD" testID="customer-remind" />
           <AppText style={{ fontSize: 12, opacity: 0.7 }}>{t("alerts.remind_help")}</AppText>
