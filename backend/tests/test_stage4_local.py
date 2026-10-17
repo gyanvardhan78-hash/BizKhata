@@ -37,7 +37,7 @@ base = {"unit": "pcs", "purchase_price": 10, "selling_price": 15, "quantity": 5,
 # ---------- trial gets Standard features ----------
 prof = G("/profile").json()
 check("trial profile has bills + monthly reports", "bills" in prof["features"]["features"] and "monthly_reports" in prof["features"]["features"])
-check("profile shows prices and months", prof["plan_prices"] == {"basic": 99, "standard": 199, "pro": 399} and prof["purchasable_plans"] == ["basic", "standard"] and prof["month_options"] == [1, 3, 12])
+check("profile shows prices and months", prof["plan_prices"] == {"basic": 99, "standard": 199, "pro": 399} and prof["purchasable_plans"] == ["basic", "standard", "pro"] and prof["month_options"] == [1, 3, 12])
 cust = P("/customers", {"name": "Ram"}).json()
 check("trial can use udhaar", cust.get("id") is not None)
 
@@ -71,7 +71,7 @@ async def fake(method, path, body=None):
     return {"id": path.split("/")[-1], "status": "paid" if state["paid"] else "created", "amount_paid": state["amount_paid"], "payments": [{"payment_id": "pay_rzp_1"}]}
 server.razorpay_request = fake
 setplan("u1", "trial")
-check("pro cannot be bought yet", P("/payments/create-link", {"plan": "pro", "months": 1}).status_code == 400)
+check("pro can now be bought", P("/payments/create-link", {"plan": "pro", "months": 1}).status_code == 200)
 check("bad months rejected", P("/payments/create-link", {"plan": "standard", "months": 2}).status_code == 400)
 r = P("/payments/create-link", {"plan": "standard", "months": 3}); d = r.json()
 body = calls[-1][2]

@@ -13,6 +13,7 @@ import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useProfile } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
+import { usePerm } from "@/src/hooks/usePerm";
 import { formatDate, formatMoney } from "@/src/utils/format";
 import { usesNativeTabs } from "@/src/navigation";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
@@ -34,6 +35,7 @@ export default function Stock() {
   const toast = useToast();
   const { data: profile } = useProfile();
   const canEdit = profile?.can_edit !== false;
+  const { canDelete } = usePerm();
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
 
   const [search, setSearch] = useState("");
@@ -82,7 +84,7 @@ export default function Stock() {
         </View>
         {data ? (
           <AppText style={styles.count}>
-            {data.count}/{data.limit} · b7
+            {data.count}/{data.limit}
           </AppText>
         ) : null}
       </View>
@@ -142,7 +144,7 @@ export default function Stock() {
                 <AppText style={styles.badgeText}>{badgeLabel[st]}</AppText>
               </View>
               </Pressable>
-              {canEdit ? (
+              {canEdit && canDelete ? (
                 <Pressable onPress={() => setPendingId(item.id)} testID={`product-delete-${item.id}`} style={styles.delBtn}>
                   <Icon name="trash-outline" size={20} color={colors.error} />
                 </Pressable>

@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import { syncDailyReminder } from "@/src/utils/reminders";
 import { useGate } from "@/src/hooks/useGate";
+import { usePerm } from "@/src/hooks/usePerm";
+import { useToast } from "@/src/components/ui/toast";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/text";
@@ -61,17 +63,20 @@ export default function Home() {
   const canEdit = profile?.can_edit !== false;
   const trial = profile?.trial;
   const { gate } = useGate();
+  const { isViewer } = usePerm();
+  const toast = useToast();
   const planExpired = !!profile?.subscription?.expired;
 
   const guardAdd = useCallback(
     (path: string) => {
       if (!canEdit) {
-        router.push("/trial-ended");
+        if (isViewer) toast.show(t("staff.view_only"), "error");
+        else router.push("/trial-ended");
         return;
       }
       router.push(path as any);
     },
-    [canEdit, router],
+    [canEdit, router, isViewer, toast, t],
   );
 
   const profitColor = (data?.today_profit ?? 0) >= 0 ? colors.success : colors.error;

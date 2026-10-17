@@ -7,7 +7,6 @@ import { AppText } from "@/src/components/ui/text";
 import { Icon } from "@/src/components/ui/icon";
 import { ScreenHeader } from "@/src/components/ui/header";
 import { AppLogo } from "@/src/components/logo";
-import { BUILD_LABEL } from "@/src/buildInfo";
 import { DEVELOPER_NAME, SUPPORT_EMAIL } from "@/src/config";
 import { useI18n } from "@/src/i18n";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
@@ -36,7 +35,6 @@ export default function About() {
 
         <View style={styles.card}>
           <View style={styles.row}><AppText style={styles.muted}>{t("about.version")}</AppText><AppText style={styles.val}>{version}</AppText></View>
-          <View style={styles.row}><AppText style={styles.muted}>{t("about.build")}</AppText><AppText style={styles.val}>{BUILD_LABEL.replace(/^.*build /, "")}</AppText></View>
         </View>
 
         <View style={styles.card}>

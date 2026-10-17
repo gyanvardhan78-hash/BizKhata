@@ -10,6 +10,8 @@ import { ScreenHeader } from "@/src/components/ui/header";
 import { Chips } from "@/src/components/ui/chips";
 import { Input } from "@/src/components/ui/input";
 import { useGate } from "@/src/hooks/useGate";
+import { usePerm } from "@/src/hooks/usePerm";
+import { clearPin, hasPin } from "@/src/security/pin";
 import { REMINDER_HOURS, askNotificationPermission, loadReminderPrefs, refreshReminderFromServer, saveReminderPrefs } from "@/src/utils/reminders";
 import { Button } from "@/src/components/ui/button";
 import { useConfirm } from "@/src/components/ui/confirm";
@@ -18,7 +20,6 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/contexts/auth";
 import { useProfile, profileKey } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
-import { BUILD_LABEL } from "@/src/buildInfo";
 import { makeStyles, radius, shadow1, spacing, useTheme } from "@/src/theme";
 
 export default function Settings() {
@@ -73,6 +74,9 @@ export default function Settings() {
     toast.show(t(enabled ? "reminder.on_saved" : "reminder.off_saved"));
   };
   const { has } = useGate();
+  const { canSettings } = usePerm();
+  const [pinSet, setPinSet] = useState(false);
+  useEffect(() => { hasPin().then(setPinSet); }, []);
   const gstSaved = (profile?.business as any)?.gst ?? {};
   const [gstEnabled, setGstEnabled] = useState(false);
   const [gstin, setGstin] = useState("");
@@ -154,7 +158,7 @@ export default function Settings() {
           />
         </Section>
 
-        {!isOwner ? (
+        {!isOwner && canSettings ? (
           <>
             {/* Inventory options */}
             <Section title={t("settings.inventory_options")}>
@@ -234,6 +238,7 @@ export default function Settings() {
 
             {/* GST */}
             <Section title={t("gst.title")}>
+              <ActionRow icon="information-circle-outline" label={t("gstscope.link")} onPress={() => router.push("/gst-scope")} testID="settings-gst-scope" />
               {!has("gst") ? (
                 <ActionRow icon="lock-closed-outline" label={t("gst.pro_only")} onPress={() => router.push("/plans?need=gst")} testID="settings-gst-locked" />
               ) : (
@@ -273,6 +278,13 @@ export default function Settings() {
               </View>
             </Section>
 
+            {/* Team and safety */}
+            <Section title={t("settings_team.title")}>
+              <ActionRow icon={has("multi_user") ? "people-outline" : "lock-closed-outline"} label={t("staff.title")} onPress={() => router.push("/staff")} testID="settings-staff" />
+              <ActionRow icon={has("activity_log") ? "list-outline" : "lock-closed-outline"} label={t("activity.title")} onPress={() => router.push("/activity-log")} testID="settings-activity" />
+              <ActionRow icon={has("backup") ? "cloud-upload-outline" : "lock-closed-outline"} label={t("backup.title")} onPress={() => router.push("/backups")} testID="settings-backups" />
+            </Section>
+
             {/* Data */}
             <Section title={t("settings.data")}>
               <ActionRow icon="download-outline" label={`${t("settings.download_data")} · ${t("nav.sales")}`} onPress={() => download("sales")} testID="download-sales" />
@@ -296,6 +308,13 @@ export default function Settings() {
             </Section>
           </>
         ) : null}
+            {/* App lock (everyone) */}
+            <Section title={t("lock.title")}>
+              <ActionRow icon="keypad-outline" label={pinSet ? t("lock.change") : t("lock.set")} onPress={() => router.push("/pin-setup")} testID="settings-pin" />
+              {pinSet ? <ActionRow icon="close-circle-outline" label={t("lock.remove")} onPress={async () => { await clearPin(); setPinSet(false); toast.show(t("lock.removed")); }} testID="settings-pin-remove" /> : null}
+              <View style={styles.helpRow}><AppText style={styles.helpText}>{t("lock.help")}</AppText></View>
+            </Section>
+
 
         {/* Legal */}
         <Section title={t("settings.legal")}>
@@ -308,7 +327,6 @@ export default function Settings() {
           <Icon name="log-out-outline" size={22} color={colors.error} />
           <AppText style={styles.logoutText}>{t("common.logout")}</AppText>
         </Pressable>
-      <AppText style={{ textAlign: "center", fontSize: 12, color: colors.muted, marginTop: spacing.lg }}>{BUILD_LABEL}</AppText>
       </ScrollView>
     </View>
   );

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 
 import { api, clearToken, loadToken, saveToken, setToken } from "@/src/api/client";
 import { fbGoogle, fbSignOut } from "@/src/firebase/auth";
+import { clearPin } from "@/src/security/pin";
 
 export type User = {
   user_id: string;
@@ -68,6 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     await clearToken();
     setToken(null);
+    await clearPin(); // the PIN belongs to this sign-in only
     await fbSignOut();
     setUser(null);
   }, []);

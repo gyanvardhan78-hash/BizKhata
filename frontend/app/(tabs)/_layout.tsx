@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import { Tabs } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { usePerm } from "@/src/hooks/usePerm";
 
 import { Icon } from "@/src/components/ui/icon";
 import { useI18n } from "@/src/i18n";
@@ -18,6 +19,7 @@ const ICONS: Record<string, React.ComponentProps<typeof Icon>["name"]> = {
 export default function TabsLayout() {
   const { t, fontFamily } = useI18n();
   const { colors } = useTheme();
+  const { canReports } = usePerm();
   const insets = useSafeAreaInsets();
 
   const labels: Record<string, string> = {
@@ -77,6 +79,7 @@ export default function TabsLayout() {
           name={name}
           options={{
             title: labels[name],
+            ...(name === "reports" && !canReports ? { href: null } : {}),
             tabBarIcon: ({ color, size }) => <Icon name={ICONS[name]} size={size ?? 24} color={color} />,
           }}
         />

@@ -14,6 +14,7 @@ import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useProfile } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
+import { usePerm } from "@/src/hooks/usePerm";
 import { DateFilter } from "@/src/constants";
 import { formatDate, formatMoney, todayISO } from "@/src/utils/format";
 import { usesNativeTabs } from "@/src/navigation";
@@ -30,6 +31,7 @@ export default function Expenses() {
   const toast = useToast();
   const { data: profile } = useProfile();
   const canEdit = profile?.can_edit !== false;
+  const { canDelete } = usePerm();
   const bottomChrome = usesNativeTabs ? insets.bottom : 0;
 
   const [filter, setFilter] = useState<DateFilter>("today");
@@ -123,7 +125,7 @@ export default function Expenses() {
             </View>
             <AppText style={[styles.rowAmount, { color: colors.error }]}>{formatMoney(item.amount)}</AppText>
             </Pressable>
-            {canEdit ? (
+            {canEdit && canDelete ? (
               <Pressable onPress={() => setPendingId(item.id)} testID={`expense-delete-${item.id}`} style={styles.delBtn}>
                 <Icon name="trash-outline" size={20} color={colors.error} />
               </Pressable>

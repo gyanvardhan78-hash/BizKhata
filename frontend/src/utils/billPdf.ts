@@ -24,6 +24,8 @@ export type Bill = {
   total_words?: string;
   customer_gstin?: string | null;
   place_of_supply_name?: string | null;
+  cancelled?: boolean;
+  cancel_reason?: string | null;
 };
 export type BillBusiness = { name?: string | null; phone?: string | null; address?: string | null; gstin?: string | null; state?: string | null };
 type Tr = (key: string, params?: Record<string, string | number>) => string;
@@ -83,6 +85,7 @@ export function buildBillHtml(bill: Bill, biz: BillBusiness, t: Tr): string {
     .words{margin-top:10px;font-weight:700}
     .unpaid{color:#DC2626;font-weight:700;margin-top:14px}
     .thanks{text-align:center;margin-top:30px;color:#64748B}
+    .stamp{border:3px solid #DC2626;color:#DC2626;font-weight:800;font-size:22px;text-align:center;padding:6px;margin:8px 0}
   </style></head><body>
   <div class="head">
     <h1>${esc(biz.name || "Dhan Rakshak")}</h1>
@@ -90,6 +93,7 @@ export function buildBillHtml(bill: Bill, biz: BillBusiness, t: Tr): string {
     ${biz.phone ? `<p class="muted">${esc(biz.phone)}</p>` : ""}
     ${g && biz.gstin ? `<p class="muted"><strong>${esc(t("gst.gstin_label"))}: ${esc(biz.gstin)}</strong>${biz.state ? " · " + esc(biz.state) : ""}</p>` : ""}
   </div>
+  ${bill.cancelled ? `<div class="stamp">${esc(t("cancel.banner"))}${bill.cancel_reason ? " · " + esc(bill.cancel_reason) : ""}</div>` : ""}
   <div class="meta">
     <div><strong>${esc(title)}</strong><br/>${esc(t("bill.bill_no"))} ${esc(bill.bill_no)}<br/>${esc(t("bill.date"))}: ${esc(formatDate(bill.date))}${g && bill.place_of_supply_name ? `<br/>${esc(t("gst.place_of_supply"))}: ${esc(bill.place_of_supply_name)}` : ""}</div>
     <div style="text-align:right">${bill.customer_name ? `<strong>${esc(t("bill.sold_to"))}</strong><br/>${esc(bill.customer_name)}` : ""}${g && bill.customer_gstin ? `<br/>${esc(t("gst.gstin_label"))}: ${esc(bill.customer_gstin)}` : ""}</div>

@@ -113,7 +113,7 @@ check("quick sales (no tax split) are counted but kept out", rep["quick_sales_ex
 check("another month is empty", G("/gst/report?month=2020-01").json()["invoices"] == 0)
 check("bad month rejected", G("/gst/report?month=2026-13").status_code == 400)
 n_before = rep["invoices"]; db_bill = bi["id"]
-check("deleting a bill removes it from the report", c.delete(f"/api/bills/{db_bill}", headers=H).status_code == 200 and G(f"/gst/report?month={MONTH}").json()["invoices"] == n_before - 1)
+check("a tax invoice cannot be deleted; cancelling it removes it from the figures", c.delete(f"/api/bills/{db_bill}", headers=H).json()["detail"] == "gst_bill_use_cancel" and c.post(f"/api/bills/{db_bill}/cancel", headers=H, json={"reason": "wrong item"}).status_code == 200 and G(f"/gst/report?month={MONTH}").json()["invoices"] == n_before - 1)
 import openpyxl
 ex = G(f"/gst/report/export?month={MONTH}").json(); wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(ex["content_base64"])))
 sm = {r_[0].value: r_[1].value for r_ in wb["Summary"].iter_rows()}

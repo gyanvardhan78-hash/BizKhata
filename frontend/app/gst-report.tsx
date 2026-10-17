@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
+import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -28,6 +29,7 @@ export default function GstReport() {
   const { colors } = useTheme();
   const { t } = useI18n();
   const toast = useToast();
+  const router = useRouter();
   const { data: profile } = useProfile();
   const thisMonth = todayISO().slice(0, 7);
   const [month, setMonth] = useState(thisMonth);
@@ -106,6 +108,18 @@ export default function GstReport() {
                 <AppText style={styles.cardTitle}>{t("gst.hsn_summary")}</AppText>
                 {r.hsn.map((x: any) => (
                   <Line key={`${x.hsn}-${x.rate}`} a={`${x.hsn} · ${x.name} · ${x.rate}%`} b={formatMoney(x.taxable)} />
+                ))}
+              </View>
+            ) : null}
+
+            {r.cancelled?.length ? (
+              <View style={styles.card} testID="gst-cancelled">
+                <AppText style={styles.cardTitle}>{t("cancel.report_cancelled")}</AppText>
+                {r.cancelled.map((x: any) => (
+                  <Pressable key={x.id} onPress={() => router.push(`/bill-view?id=${x.id}`)}>
+                    <Line a={`${x.bill_no} · ${formatDate(x.date)}`} b={formatMoney(x.total)} />
+                    {x.reason ? <AppText style={styles.muted}>{x.reason}</AppText> : null}
+                  </Pressable>
                 ))}
               </View>
             ) : null}

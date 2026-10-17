@@ -13,6 +13,7 @@ import { queryClient } from "@/src/query-client";
 import { I18nProvider, useI18n } from "@/src/i18n";
 import { AuthProvider, useAuth } from "@/src/contexts/auth";
 import { useIntroSeen } from "@/src/intro/seen";
+import { LockGate } from "@/src/components/lock-gate";
 import { ToastProvider } from "@/src/components/ui/toast";
 import { ConfirmProvider } from "@/src/components/ui/confirm";
 import { useProfile } from "@/src/hooks/useProfile";
@@ -107,6 +108,7 @@ function RootNavigator() {
       <Stack.Screen name="supplier-entry" options={{ presentation: "modal" }} />
     </Stack>
     {showSplash ? <Splash overlay /> : null}
+    <LockGate />
     </View>
   );
 }

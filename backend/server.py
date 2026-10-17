@@ -52,17 +52,17 @@ APP_SCHEME = "dhanrakshak"
 
 BASIC_FEATURES = ["sales", "expenses", "inventory", "reports", "export"]
 STANDARD_FEATURES = BASIC_FEATURES + ["bills", "udhaar", "cashflow", "suppliers", "monthly_reports", "excel_export", "barcode"]
-PRO_FEATURES = STANDARD_FEATURES + ["budgeting", "gst", "backup", "multi_user"]
+PRO_FEATURES = STANDARD_FEATURES + ["budgeting", "gst", "backup", "multi_user", "activity_log"]
 PLANS = {
     # during the 14-day trial a shop can try everything in Standard
     "trial": {"label": "Trial", "max_products": 500, "max_users": 1, "features": STANDARD_FEATURES},
     "basic": {"label": "Basic", "max_products": 100, "max_users": 1, "features": BASIC_FEATURES},
-    "standard": {"label": "Standard", "max_products": 500, "max_users": 2, "features": STANDARD_FEATURES},
+    "standard": {"label": "Standard", "max_products": 500, "max_users": 1, "features": STANDARD_FEATURES},
     "pro": {"label": "Pro", "max_products": 100000, "max_users": 5, "features": PRO_FEATURES},
 }
-# Monthly prices in rupees. Pro is shown in the app but cannot be bought until Version 3 is ready.
+# Monthly prices in rupees.
 PLAN_PRICES = {"basic": 99, "standard": 199, "pro": 399}
-PURCHASABLE_PLANS = ["basic", "standard"]
+PURCHASABLE_PLANS = ["basic", "standard", "pro"]
 MONTH_OPTIONS = {1: 30, 3: 90, 12: 365}   # months -> days added
 VALID_PLANS = list(PLANS.keys())
 TRIAL_DAYS = 14
@@ -207,21 +207,68 @@ async def touch_active(user_id: str):
     await db.businesses.update_one({"user_id": user_id}, {"$set": {"last_active": now_utc().isoformat()}})
 
 
-async def require_customer_edit(user: dict = Depends(get_current_user)) -> dict:
-    """Customer dependency that also enforces trial/edit lock on writes."""
+STAFF_ROLES = ["manager", "cashier", "viewer"]
+_BLOCKED_FOR_STAFF = ("/staff", "/backups", "/payments", "/profile/", "/activity", "/admin", "/demo")
+_CASHIER_GET_BLOCKED = ("/reports", "/cashflow", "/budget", "/gst/report", "/suppliers", "/export", "/expenses")
+
+
+async def shop_context(user: dict) -> dict:
+    """If this person is staff of a shop, act inside that shop (all data is keyed by the shop owner's id)."""
+    if is_owner_user(user):
+        return user
+    m = await db.staff.find_one({"member_user_id": user["user_id"], "status": "active"}, {"_id": 0})
+    if not m or await db.businesses.find_one({"user_id": user["user_id"]}, {"_id": 0, "user_id": 1}):
+        return user
+    return {**user, "user_id": m["owner_user_id"], "actor_id": user["user_id"], "actor_name": user.get("name"),
+            "staff_role": m["role"]}
+
+
+def staff_allowed(role: str, method: str, path: str) -> bool:
+    p = path[4:] if path.startswith("/api") else path
+    if any(p == b or p.startswith(b if b.endswith("/") else b + "/") for b in _BLOCKED_FOR_STAFF):
+        return False
+    if role == "viewer":
+        return method == "GET"
+    if role == "cashier":
+        if method == "GET":
+            return not any(p == b or p.startswith(b) for b in _CASHIER_GET_BLOCKED)
+        if method == "POST":
+            return p in ("/sales", "/bills", "/customers", "/gst/preview") or re.fullmatch(r"/customers/[^/]+/payments", p) is not None
+        return False
+    if role == "manager":
+        return not (p.startswith("/reports/monthly/close") and method != "GET")
+    return False
+
+
+async def _shop_user(user: dict, request: Request) -> dict:
     if is_owner_user(user):
         raise HTTPException(status_code=403, detail="Owner has no business data")
+    shop = await shop_context(user)
+    if shop.get("staff_role") and not staff_allowed(shop["staff_role"], request.method, request.url.path):
+        raise HTTPException(status_code=403, detail="role_not_allowed")
+    return shop
+
+
+async def require_customer_edit(request: Request, user: dict = Depends(get_current_user)) -> dict:
+    """Customer dependency that also enforces trial/edit lock on writes."""
+    user = await _shop_user(user, request)
     business = await get_business(user)
     if not business:
         raise HTTPException(status_code=400, detail="Complete onboarding first")
     if not can_edit(False, business):
         raise HTTPException(status_code=403, detail="trial_ended")
+    amount = None
+    try:
+        body = jsonlib.loads(await request.body() or b"{}")
+        amount = body.get("amount") if isinstance(body, dict) else None
+    except Exception:
+        pass
+    request.state.audit = {"user": user, "amount": amount}   # written to the activity log if the call succeeds
     return user
 
 
-async def require_customer(user: dict = Depends(get_current_user)) -> dict:
-    if is_owner_user(user):
-        raise HTTPException(status_code=403, detail="Owner has no business data")
+async def require_customer(request: Request, user: dict = Depends(get_current_user)) -> dict:
+    user = await _shop_user(user, request)
     business = await get_business(user)
     if not business:
         raise HTTPException(status_code=400, detail="Complete onboarding first")
@@ -834,6 +881,7 @@ async def auth_firebase(payload: FirebaseIn):
                 "email_verified": True, "name": name, "picture": info["picture"],
                 "role": "owner" if is_owner else "customer", "created_at": now_utc().isoformat()}
         await db.users.insert_one(dict(user))
+    await link_staff_membership(user)
     token = await create_session(user["user_id"])
     return {"session_token": token, "user": public_user(user)}
 
@@ -863,8 +911,11 @@ async def auth_logout(authorization: Optional[str] = Header(None)):
 # PROFILE / ONBOARDING
 # ---------------------------------------------------------------------------
 @api_router.get("/profile")
-async def get_profile(user: dict = Depends(get_current_user)):
+async def get_profile(request: Request, user: dict = Depends(get_current_user)):
     owner = is_owner_user(user)
+    real_user = user
+    if not owner:
+        user = await shop_context(user)
     if owner:
         return {"user": public_user(user), "is_owner": True, "needs_onboarding": False,
                 "business": None, "trial": None, "plan": None, "features": None, "plans_config": PLANS}
@@ -876,11 +927,12 @@ async def get_profile(user: dict = Depends(get_current_user)):
     ti = trial_info(business)
     plan = business.get("plan", "trial")
     return {
-        "user": public_user(user), "is_owner": False, "needs_onboarding": False,
+        "user": public_user(real_user), "is_owner": False, "needs_onboarding": False,
+        "staff_role": user.get("staff_role"),
         "business": business, "trial": ti, "plan": plan,
         "features": PLANS[effective_plan(business)],
         "subscription": subscription_info(business),
-        "can_edit": can_edit(False, business),
+        "can_edit": can_edit(False, business) and user.get("staff_role") != "viewer",
         "plans_config": PLANS,
         "plan_prices": PLAN_PRICES, "purchasable_plans": PURCHASABLE_PLANS,
         "month_options": list(MONTH_OPTIONS.keys()),
@@ -944,7 +996,7 @@ async def set_bill_details(payload: BillDetailsIn, user: dict = Depends(require_
 
 
 @api_router.get("/payments/status")
-async def payments_status(user: dict = Depends(get_current_user)):
+async def payments_status(user: dict = Depends(require_customer)):
     """Tells the app whether Razorpay keys are set and in which mode. Never returns secrets."""
     return public_razorpay_status()
 
@@ -1014,6 +1066,7 @@ async def dashboard(user: dict = Depends(require_customer)):
     merged.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
     alerts = await product_alerts_for(uid)
+    await maybe_auto_backup(uid, await get_business(user))
     udhaar = await udhaar_summary(uid)
     return {
         **udhaar,
@@ -1570,13 +1623,45 @@ async def delete_bill_and_restore(uid: str, bill_id: str):
     bill = await db.bills.find_one({"id": bill_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
     if not bill:
         raise HTTPException(status_code=404, detail="Bill not found")
+    if bill.get("cancelled"):
+        raise HTTPException(status_code=400, detail="already_cancelled")
+    if bill.get("gst"):
+        # a tax invoice must stay on record: it is cancelled, never erased
+        raise HTTPException(status_code=400, detail="gst_bill_use_cancel")
+    await _reverse_bill(uid, bill)
+    await db.bills.update_one({"id": bill_id, "user_id": uid}, {"$set": {"deleted_at": now_utc().isoformat()}})
+
+
+async def _reverse_bill(uid: str, bill: dict):
+    """Puts the stock back and removes the bill's sale (so dashboards and udhaar no longer count it)."""
     for it in bill.get("items", []):
         if it.get("product_id") and it.get("quantity"):
-            await db.products.update_one({"id": it["product_id"], "user_id": uid},
-                                         {"$inc": {"quantity": it["quantity"]}})
-    ts = now_utc().isoformat()
-    await db.bills.update_one({"id": bill_id, "user_id": uid}, {"$set": {"deleted_at": ts}})
-    await db.sales.update_one({"id": bill.get("sale_id"), "user_id": uid}, {"$set": {"deleted_at": ts}})
+            await db.products.update_one({"id": it["product_id"], "user_id": uid}, {"$inc": {"quantity": it["quantity"]}})
+    await db.sales.update_one({"id": bill.get("sale_id"), "user_id": uid}, {"$set": {"deleted_at": now_utc().isoformat()}})
+
+
+class CancelIn(BaseModel):
+    reason: Optional[str] = None
+
+    @field_validator("reason")
+    @classmethod
+    def reason_ok(cls, v):
+        return (v or "").strip()[:200] or None
+
+
+@api_router.post("/bills/{bill_id}/cancel")
+async def cancel_bill(bill_id: str, payload: CancelIn, user: dict = Depends(require_feature_edit("bills"))):
+    """Cancelling keeps the invoice (and its number) on record but removes its effect on sales, stock and udhaar."""
+    uid = user["user_id"]
+    bill = await db.bills.find_one({"id": bill_id, "user_id": uid, "deleted_at": None}, {"_id": 0})
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    if bill.get("cancelled"):
+        raise HTTPException(status_code=400, detail="already_cancelled")
+    await _reverse_bill(uid, bill)
+    upd = {"cancelled": True, "cancelled_at": now_utc().isoformat(), "cancel_reason": payload.reason}
+    await db.bills.update_one({"id": bill_id, "user_id": uid}, {"$set": upd})
+    return {**bill, **upd}
 
 
 @api_router.post("/bills")
@@ -2421,7 +2506,10 @@ async def gst_preview(payload: GstPreviewIn, user: dict = Depends(require_featur
 async def build_gst_report(uid: str, month: str) -> dict:
     start, end = month_bounds(month)
     q = {"user_id": uid, "deleted_at": None, "date": {"$gte": start, "$lte": end}}
-    bills = await db.bills.find({**q, "gst": {"$exists": True}}, {"_id": 0}).to_list(100000)
+    all_gst = await db.bills.find({**q, "gst": {"$exists": True}}, {"_id": 0}).to_list(100000)
+    bills = [b for b in all_gst if not b.get("cancelled")]
+    cancelled = [{"id": b["id"], "bill_no": b["bill_no"], "date": b["date"], "total": b["total"], "reason": b.get("cancel_reason"),
+                  "cancelled_at": b.get("cancelled_at")} for b in all_gst if b.get("cancelled")]
     by_rate, hsn, b2b = {}, {}, []
     b2c = {"count": 0, "taxable": 0.0, "tax": 0.0, "total": 0.0}
     tot = {"taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total": 0.0}
@@ -2448,7 +2536,8 @@ async def build_gst_report(uid: str, month: str) -> dict:
     return {"month": month, "invoices": len(bills), "totals": rnd(tot), "total_tax": round(tot["cgst"] + tot["sgst"] + tot["igst"], 2),
             "by_rate": [rnd(v) for _, v in sorted(by_rate.items())], "b2b": sorted(b2b, key=lambda x: (x["date"], x["bill_no"])),
             "b2c": rnd(b2c), "hsn": [rnd(v) for _, v in sorted(hsn.items(), key=lambda kv: (kv[0][0], kv[0][1]))],
-            "quick_sales_excluded": {"count": len(quick), "amount": round(sum(x["amount"] for x in quick), 2)}}
+            "quick_sales_excluded": {"count": len(quick), "amount": round(sum(x["amount"] for x in quick), 2)},
+            "cancelled": sorted(cancelled, key=lambda x: (x["date"], x["bill_no"]))}
 
 
 @api_router.get("/gst/report")
@@ -2464,7 +2553,7 @@ async def gst_report_export(month: str = Query(...), user: dict = Depends(requir
     summary = [[f"{APP_NAME} GST summary", biz.get("name") or ""], ["GSTIN", cfg.get("gstin") or ""], ["Month", month],
                ["Invoices", r["invoices"]], ["Taxable value", r["totals"]["taxable"]], ["CGST", r["totals"]["cgst"]],
                ["SGST", r["totals"]["sgst"]], ["IGST", r["totals"]["igst"]], ["Total tax", r["total_tax"]],
-               ["Invoice value", r["totals"]["total"]], ["Quick sales not included (no tax split)", r["quick_sales_excluded"]["count"]],
+               ["Invoice value", r["totals"]["total"]], ["Cancelled invoices (kept on record)", len(r["cancelled"])], ["Quick sales not included (no tax split)", r["quick_sales_excluded"]["count"]],
                ["Note", "A helper summary made from your bills. Check it with your accountant before filing."]]
     sheets = [("Summary", summary),
               ("By rate", [["GST rate %", "Taxable value", "CGST", "SGST", "IGST"]] + [[x["rate"], x["taxable"], x["cgst"], x["sgst"], x["igst"]] for x in r["by_rate"]]),
@@ -2473,6 +2562,251 @@ async def gst_report_export(month: str = Query(...), user: dict = Depends(requir
               ("HSN summary", [["HSN/SAC", "GST rate %", "Item", "Quantity", "Taxable", "Tax"]] +
                [[x["hsn"], x["rate"], x["name"], x["quantity"], x["taxable"], x["tax"]] for x in r["hsn"]])]
     return {"filename": f"{APP_NAME.replace(' ', '')}-GST-{month}.xlsx", "content_base64": base64.b64encode(make_xlsx(sheets)).decode("ascii")}
+
+
+# ---------------------------------------------------------------------------
+# ACTIVITY LOG (Pro): who did what, written automatically for every successful change
+# ---------------------------------------------------------------------------
+_AUDIT_RULES = [
+    ("POST", r"/sales", "sale_added"), ("PUT", r"/sales/[^/]+", "sale_edited"), ("DELETE", r"/sales/[^/]+", "sale_deleted"),
+    ("POST", r"/expenses", "expense_added"), ("PUT", r"/expenses/[^/]+", "expense_edited"), ("DELETE", r"/expenses/[^/]+", "expense_deleted"),
+    ("POST", r"/bills", "bill_created"), ("POST", r"/bills/[^/]+/cancel", "bill_cancelled"), ("DELETE", r"/bills/[^/]+", "bill_deleted"),
+    ("POST", r"/products", "product_added"), ("PUT", r"/products/[^/]+", "product_edited"), ("DELETE", r"/products/[^/]+", "product_deleted"),
+    ("POST", r"/customers", "customer_added"), ("PUT", r"/customers/[^/]+", "customer_edited"), ("DELETE", r"/customers/[^/]+", "customer_deleted"),
+    ("POST", r"/customers/[^/]+/payments", "payment_received"), ("DELETE", r"/customer-payments/[^/]+", "payment_deleted"),
+    ("POST", r"/suppliers", "supplier_added"), ("POST", r"/suppliers/[^/]+/entries", "supplier_entry_added"),
+    ("POST", r"/staff", "staff_added"), ("PUT", r"/staff/[^/]+", "staff_changed"), ("DELETE", r"/staff/[^/]+", "staff_removed"),
+    ("POST", r"/backups", "backup_created"), ("POST", r"/backups/[^/]+/restore", "backup_restored"), ("DELETE", r"/backups/[^/]+", "backup_deleted"),
+    ("PUT", r"/profile/gst", "gst_settings_changed"), ("PUT", r"/profile/settings", "settings_changed"), ("PUT", r"/budget", "budget_changed"),
+    ("POST", r"/reports/monthly/close", "month_closed"), ("DELETE", r"/reports/monthly/close", "month_reopened"),
+]
+
+
+def audit_action(method: str, path: str) -> Optional[str]:
+    p = path[4:] if path.startswith("/api") else path
+    for m, pattern, action in _AUDIT_RULES:
+        if m == method and re.fullmatch(pattern, p):
+            return action
+    return None
+
+
+@app.middleware("http")
+async def activity_log_middleware(request: Request, call_next):
+    response = await call_next(request)
+    info = getattr(request.state, "audit", None)
+    if info and response.status_code < 300:
+        action = audit_action(request.method, request.url.path)
+        if action:
+            u = info["user"]
+            try:
+                real_id = u.get("actor_id") or u["user_id"]
+                real = await db.users.find_one({"user_id": real_id}, {"_id": 0})
+                last = request.url.path.rstrip("/").split("/")[-1]
+                await db.audit.insert_one({
+                    "user_id": u["user_id"], "at": now_utc().isoformat(), "actor_id": real_id,
+                    "actor_name": (real or {}).get("name") or (real or {}).get("email") or "?",
+                    "role": u.get("staff_role") or "owner", "action": action,
+                    "amount": info.get("amount") if isinstance(info.get("amount"), (int, float)) else None,
+                    "ref": last if "_" in last else None})
+            except Exception as e:
+                logger.warning("activity log write failed: %s", e)
+    return response
+
+
+@api_router.get("/activity")
+async def activity(limit: int = Query(100, ge=1, le=300), user: dict = Depends(require_feature("activity_log"))):
+    rows = await db.audit.find({"user_id": user["user_id"]}, {"_id": 0, "user_id": 0}).to_list(5000)
+    rows.sort(key=lambda r: r["at"], reverse=True)
+    return {"items": rows[:limit], "count": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# STAFF (Pro): other people who sign in with Google and work inside your shop
+# ---------------------------------------------------------------------------
+class StaffIn(BaseModel):
+    email: EmailStr
+    name: str
+    role: Literal["manager", "cashier", "viewer"]
+
+    @field_validator("name")
+    @classmethod
+    def name_ok(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("Name required")
+        return v[:80]
+
+
+class StaffRoleIn(BaseModel):
+    role: Literal["manager", "cashier", "viewer"]
+
+
+async def link_staff_membership(user: dict):
+    """Called at sign-in: if this Google email was invited as staff, connect it (unless they own a shop themselves)."""
+    email = (user.get("email") or "").lower()
+    if not email or await db.businesses.find_one({"user_id": user["user_id"]}, {"_id": 0, "user_id": 1}):
+        return
+    await db.staff.update_many({"email": email, "status": "invited"},
+                               {"$set": {"member_user_id": user["user_id"], "status": "active", "joined_at": now_utc().isoformat()}})
+
+
+@api_router.get("/staff")
+async def list_staff(user: dict = Depends(require_feature("multi_user"))):
+    rows = await db.staff.find({"owner_user_id": user["user_id"], "status": {"$in": ["invited", "active"]}}, {"_id": 0}).to_list(100)
+    biz = await get_business(user)
+    limit = PLANS[effective_plan(biz)]["max_users"] - 1
+    return {"items": rows, "limit": limit, "used": len(rows)}
+
+
+@api_router.post("/staff")
+async def add_staff(payload: StaffIn, user: dict = Depends(require_feature_edit("multi_user"))):
+    uid, email = user["user_id"], payload.email.lower()
+    if is_owner_email(email):
+        raise HTTPException(status_code=400, detail="cannot_add_admin")
+    owner_row = await db.users.find_one({"user_id": uid}, {"_id": 0, "email": 1})
+    if email == ((owner_row or {}).get("email") or "").lower():
+        raise HTTPException(status_code=400, detail="that_is_you")
+    existing_user = await db.users.find_one({"email": email}, {"_id": 0})
+    if existing_user and await db.businesses.find_one({"user_id": existing_user["user_id"]}, {"_id": 0, "user_id": 1}):
+        raise HTTPException(status_code=400, detail="already_has_business")
+    if await db.staff.find_one({"email": email, "status": {"$in": ["invited", "active"]}}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=400, detail="already_staff")
+    biz = await get_business(user)
+    used = await db.staff.count_documents({"owner_user_id": uid, "status": {"$in": ["invited", "active"]}})
+    if used >= PLANS[effective_plan(biz)]["max_users"] - 1:
+        raise HTTPException(status_code=400, detail="staff_limit")
+    doc = {"id": new_id("stf"), "owner_user_id": uid, "email": email, "name": payload.name, "role": payload.role,
+           "status": "active" if existing_user else "invited", "member_user_id": existing_user["user_id"] if existing_user else None,
+           "created_at": now_utc().isoformat()}
+    await db.staff.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.put("/staff/{staff_id}")
+async def change_staff_role(staff_id: str, payload: StaffRoleIn, user: dict = Depends(require_feature_edit("multi_user"))):
+    res = await db.staff.update_one({"id": staff_id, "owner_user_id": user["user_id"], "status": {"$in": ["invited", "active"]}},
+                                    {"$set": {"role": payload.role}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    return {"ok": True, "role": payload.role}
+
+
+@api_router.delete("/staff/{staff_id}")
+async def remove_staff(staff_id: str, user: dict = Depends(require_feature_edit("multi_user"))):
+    res = await db.staff.update_one({"id": staff_id, "owner_user_id": user["user_id"], "status": {"$in": ["invited", "active"]}},
+                                    {"$set": {"status": "removed", "removed_at": now_utc().isoformat()}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# BACKUPS (Pro): automatic daily copy + manual copies of ALL shop data, and restore
+# ---------------------------------------------------------------------------
+import gzip
+
+BACKUP_COLLECTIONS = ["products", "customers", "customer_payments", "sales", "expenses", "bills", "suppliers",
+                      "supplier_entries", "budgets", "month_closes"]
+MAX_AUTO_BACKUPS, MAX_MANUAL_BACKUPS, MAX_BACKUP_BYTES = 7, 10, 12 * 1024 * 1024
+
+
+async def make_backup(uid: str, kind: str) -> dict:
+    data = {}
+    for coll in BACKUP_COLLECTIONS:
+        data[coll] = await db[coll].find({"user_id": uid}, {"_id": 0}).to_list(500000)
+    counter = await db.counters.find_one({"_id": f"bill:{uid}"})
+    data["bill_counter"] = (counter or {}).get("seq", 0)
+    raw = gzip.compress(jsonlib.dumps(data, default=str).encode("utf-8"))
+    if len(raw) > MAX_BACKUP_BYTES:
+        raise HTTPException(status_code=413, detail="backup_too_large")
+    meta = {"id": new_id("bkp"), "user_id": uid, "kind": kind, "created_at": now_utc().isoformat(), "size": len(raw),
+            "counts": {c: len(data[c]) for c in BACKUP_COLLECTIONS}}
+    await db.backups.insert_one({**meta, "data": raw})
+    # keep the newest few of each kind
+    limit = MAX_AUTO_BACKUPS if kind == "auto" else MAX_MANUAL_BACKUPS if kind == "manual" else 3
+    rows = await db.backups.find({"user_id": uid, "kind": kind}, {"_id": 0, "id": 1, "created_at": 1}).to_list(1000)
+    rows.sort(key=lambda r: r["created_at"], reverse=True)
+    for old in rows[limit:]:
+        await db.backups.delete_one({"id": old["id"], "user_id": uid})
+    return meta
+
+
+async def maybe_auto_backup(uid: str, business: dict):
+    """At most one automatic backup a day, made quietly the first time the shop is opened that day."""
+    if not has_feature(business, "backup"):
+        return
+    last = await db.backups.find({"user_id": uid, "kind": "auto"}, {"_id": 0, "created_at": 1}).to_list(100)
+    if last and max(r["created_at"] for r in last) > (now_utc() - timedelta(hours=24)).isoformat():
+        return
+    try:
+        await make_backup(uid, "auto")
+    except Exception as e:
+        logger.warning("auto backup skipped: %s", e)
+
+
+@api_router.get("/backups")
+async def list_backups(user: dict = Depends(require_feature("backup"))):
+    rows = await db.backups.find({"user_id": user["user_id"]}, {"_id": 0, "data": 0, "user_id": 0}).to_list(100)
+    rows.sort(key=lambda r: r["created_at"], reverse=True)
+    return {"items": rows}
+
+
+@api_router.post("/backups")
+async def create_backup(user: dict = Depends(require_feature_edit("backup"))):
+    meta = await make_backup(user["user_id"], "manual")
+    meta.pop("user_id", None)
+    return meta
+
+
+@api_router.get("/backups/{backup_id}/download")
+async def download_backup(backup_id: str, user: dict = Depends(require_feature("backup"))):
+    row = await db.backups.find_one({"id": backup_id, "user_id": user["user_id"]}, {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Backup not found")
+    text = gzip.decompress(row["data"])
+    return {"filename": f"DhanRakshak-backup-{row['created_at'][:10]}.json", "content_base64": base64.b64encode(text).decode("ascii")}
+
+
+@api_router.delete("/backups/{backup_id}")
+async def delete_backup(backup_id: str, user: dict = Depends(require_feature_edit("backup"))):
+    res = await db.backups.delete_one({"id": backup_id, "user_id": user["user_id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Backup not found")
+    return {"ok": True}
+
+
+class RestoreIn(BaseModel):
+    confirm: bool = False
+
+
+@api_router.post("/backups/{backup_id}/restore")
+async def restore_backup(backup_id: str, payload: RestoreIn, user: dict = Depends(require_feature_edit("backup"))):
+    """Replaces the shop's data with the chosen backup. A safety copy of the CURRENT data is made first."""
+    uid = user["user_id"]
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="confirm_required")
+    row = await db.backups.find_one({"id": backup_id, "user_id": uid}, {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Backup not found")
+    try:
+        data = jsonlib.loads(gzip.decompress(row["data"]))
+    except Exception:
+        raise HTTPException(status_code=400, detail="backup_unreadable")
+    safety = await make_backup(uid, "before_restore")
+    restored = {}
+    for coll in BACKUP_COLLECTIONS:
+        docs = [d for d in data.get(coll, []) if isinstance(d, dict)]
+        for d in docs:
+            d["user_id"] = uid   # a backup can only ever write into the shop that is restoring it
+        await db[coll].delete_many({"user_id": uid})
+        if docs:
+            await db[coll].insert_many(docs)
+        restored[coll] = len(docs)
+    cur = await db.counters.find_one({"_id": f"bill:{uid}"})
+    seq = max(int(data.get("bill_counter") or 0), int((cur or {}).get("seq", 0)))   # never reuse a bill number
+    await db.counters.update_one({"_id": f"bill:{uid}"}, {"$set": {"seq": seq}}, upsert=True)
+    return {"ok": True, "restored": restored, "safety_backup": safety["id"]}
 
 
 # ---------------------------------------------------------------------------

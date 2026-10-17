@@ -12,6 +12,8 @@ import { useToast } from "@/src/components/ui/toast";
 import { api } from "@/src/api/client";
 import { useProfile } from "@/src/hooks/useProfile";
 import { useI18n } from "@/src/i18n";
+import { usePerm } from "@/src/hooks/usePerm";
+import { Input } from "@/src/components/ui/input";
 import { Bill, BillBusiness, shareBillPdf } from "@/src/utils/billPdf";
 import { formatDate, formatMoney } from "@/src/utils/format";
 import { makeStyles, radius, shadow1, spacing } from "@/src/theme";
@@ -29,6 +31,8 @@ export default function BillView() {
   const { data: profile } = useProfile();
   const canEdit = profile?.can_edit !== false;
   const [confirmDel, setConfirmDel] = useState(false);
+  const [reason, setReason] = useState("");
+  const { canDelete } = usePerm();
   const [sharing, setSharing] = useState(false);
 
   const { data, isLoading } = useQuery({ queryKey: ["bill", id], queryFn: () => api<Resp>(`/bills/${id}`), enabled: !!id, retry: false });
@@ -43,6 +47,19 @@ export default function BillView() {
     onError: (e: any) => {
       setConfirmDel(false);
       toast.show(`${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error");
+    },
+  });
+
+  const cancel = useMutation({
+    mutationFn: () => api(`/bills/${id}/cancel`, { method: "POST", body: { reason: reason.trim() || null } }),
+    onSuccess: () => {
+      ["bill", "sales", "dashboard", "products", "reports", "customers", "ledger", "gst-report", "alerts"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      setConfirmDel(false);
+      toast.show(t("cancel.done"));
+    },
+    onError: (e: any) => {
+      setConfirmDel(false);
+      toast.show(String(e?.detail).includes("already_cancelled") ? t("cancel.already") : `${t("toast.error")}${e?.detail ? " (" + e.detail + ")" : ""}`, "error");
     },
   });
 
@@ -68,6 +85,9 @@ export default function BillView() {
         {isLoading ? <AppText style={styles.muted}>{t("common.loading")}</AppText> : null}
         {bill ? (
           <View style={styles.paper} testID="bill-paper">
+            {bill.cancelled ? (
+              <View style={styles.cancelBanner} testID="bill-cancelled"><AppText style={styles.cancelText}>{t("cancel.banner")}{bill.cancel_reason ? ` · ${bill.cancel_reason}` : ""}</AppText></View>
+            ) : null}
             <AppText style={styles.biz}>{biz?.name}</AppText>
             {biz?.address ? <AppText style={styles.muted}>{biz.address}</AppText> : null}
             {biz?.phone ? <AppText style={styles.muted}>{biz.phone}</AppText> : null}
@@ -142,20 +162,21 @@ export default function BillView() {
           </View>
         ) : null}
 
-        {bill && canEdit ? (
+        {bill && canEdit && canDelete && !bill.cancelled ? (
           confirmDel ? (
             <View style={styles.confirmBox}>
+              {bill.gst ? <Input label={t("cancel.reason")} value={reason} onChangeText={setReason} testID="cancel-reason" /> : null}
               <ConfirmBar
-                text={t("bill.delete_confirm")}
-                confirmLabel={t("common.delete")}
-                cancelLabel={t("common.cancel")}
+                text={bill.gst ? t("cancel.confirm") : t("bill.delete_confirm")}
+                confirmLabel={bill.gst ? t("cancel.cancel") : t("common.delete")}
+                cancelLabel={t("common.back") === "common.back" ? t("common.cancel") : t("common.back")}
                 onCancel={() => setConfirmDel(false)}
-                onConfirm={() => del.mutate()}
+                onConfirm={() => (bill.gst ? cancel.mutate() : del.mutate())}
                 testID="bill-delete-confirm"
               />
             </View>
           ) : (
-            <Button label={t("common.delete")} variant="danger" icon="trash-outline" onPress={() => setConfirmDel(true)} testID="bill-delete" />
+            <Button label={bill.gst ? t("cancel.cancel") : t("common.delete")} variant="danger" icon={bill.gst ? "close-circle-outline" : "trash-outline"} onPress={() => setConfirmDel(true)} testID={bill.gst ? "bill-cancel" : "bill-delete"} />
           )
         ) : null}
       </ScrollView>
@@ -185,6 +206,8 @@ const useStyles = makeStyles((colors) => ({
   totalLine: { flexDirection: "row", justifyContent: "space-between" },
   grand: { borderTopWidth: 2, borderTopColor: colors.onSurface, paddingTop: spacing.sm, marginTop: spacing.xs },
   grandText: { fontSize: 20, fontWeight: "800", color: colors.onSurface },
+  cancelBanner: { borderWidth: 2, borderColor: "#DC2626", borderRadius: radius.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.md, alignSelf: "flex-start", marginBottom: spacing.sm },
+  cancelText: { color: "#DC2626", fontWeight: "800", fontSize: 14 },
   invType: { fontSize: 13, fontWeight: "800", color: colors.brandPrimary, marginTop: spacing.xs },
   words: { fontSize: 13, fontWeight: "700", color: colors.onSurface, marginTop: spacing.sm },
   unpaid: { color: colors.error, fontWeight: "800", marginTop: spacing.md },

@@ -29,7 +29,7 @@ const featureLines = (plan: PlanKey, maxProducts: number, maxUsers: number, t: (
   ];
   if (plan === "basic") return [t("plans.f_sales"), t("plans.f_stock"), t("plans.f_dashboard"), ...common];
   if (plan === "standard") return [t("plans.includes_basic"), t("plans.f_bills"), t("plans.f_udhaar"), t("plans.f_cashflow"), t("plans.f_monthly"), ...common];
-  return [t("plans.includes_standard"), t("plans.f_budget"), t("plans.f_gst"), t("plans.f_backup"), t("plans.f_multi"), ...common];
+  return [t("plans.includes_standard"), t("plans.f_budget"), t("plans_extra.f_gst_basic"), t("plans_extra.f_backup_auto"), t("plans_extra.f_staff"), t("plans_extra.f_activity"), ...common];
 };
 
 export default function Plans() {
@@ -168,6 +168,12 @@ export default function Plans() {
           );
         })}
 
+        <View style={styles.epicCard} testID="plan-card-epic">
+          <View style={styles.cardTop}><AppText style={styles.planName}>{t("plans_extra.epic")}</AppText><AppText style={styles.epicBadge}>{t("plans_extra.epic_badge")}</AppText></View>
+          <AppText style={styles.epicText}>{t("plans_extra.epic_text")}</AppText>
+          <Pressable onPress={() => router.push("/gst-scope")} testID="plans-gst-scope"><AppText style={styles.epicLink}>{t("gstscope.link")}</AppText></Pressable>
+        </View>
+
         {pstatus && !pstatus.configured ? <AppText style={styles.warn}>{t("plans.not_configured")}</AppText> : null}
         {message ? <AppText style={[styles.msg, { color: message.ok ? colors.success : colors.error }]} testID="plans-message">{message.text}</AppText> : null}
         {pendingId && !busy ? <Button label={t("plans.check_again")} variant="secondary" onPress={() => confirm(pendingId)} testID="plans-check" /> : null}
@@ -195,6 +201,10 @@ const useStyles = makeStyles((colors) => ({
   price: { fontSize: 34, fontWeight: "800", color: colors.onSurface },
   featRow: { flexDirection: "row", gap: spacing.sm, alignItems: "flex-start" },
   featText: { flex: 1, fontSize: 14, color: colors.onSurface },
+  epicCard: { backgroundColor: "#EEF2FF", borderRadius: radius.lg, padding: spacing.xl, gap: spacing.md },
+  epicBadge: { color: "#3730A3", fontSize: 12, fontWeight: "800" },
+  epicText: { color: "#3730A3", fontSize: 14, lineHeight: 20 },
+  epicLink: { color: colors.brandPrimary, fontWeight: "800", fontSize: 14 },
   warn: { color: colors.warning, fontWeight: "700", textAlign: "center" },
   msg: { fontSize: 15, fontWeight: "700", textAlign: "center" },
 }));

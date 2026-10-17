@@ -11,6 +11,7 @@ export type Profile = {
   plan: string | null;
   features: any | null;
   can_edit?: boolean;
+  staff_role?: string | null;
   subscription?: { plan: string; paid: boolean; plan_end: string | null; days_left: number | null; expired: boolean };
   plan_prices?: Record<string, number>;
   purchasable_plans?: string[];
